@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+- 16 more sox effects: `reverb`, `silence`, `vad`, `echo`, `echos`, `compand`,
+  `chorus`, `phaser`, `flanger`, `tremolo`, `repeat`, `delay`, `swap`,
+  `downsample`, `upsample` and `band`, matching torchaudio 2.8's sox output.
+  The tutorial chain with `reverb -w` now works.
+- Bare widths for `bandpass`, `bandreject`, `band` and `allpass` are in Hz, as
+  in sox (they were read as Q).
+- `torchaudio.kaldi_io`, wrapping the `kaldi_io` package as 2.8 did
+  (`pip install torchaudio-compat[kaldi]`).
+
 ## 0.2.0 (unreleased)
 
 - `torchaudio.io.StreamReader` for audio and video, `StreamWriter`,

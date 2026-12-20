@@ -100,8 +100,18 @@ def test_sox_effects(golden, key):
 
 
 def test_unsupported_effect_says_which():
-  with pytest.raises(NotImplementedError, match="reverb"):
-    torchaudio.sox_effects.apply_effects_tensor(WAVE, 16000, [["reverb", "-w"]])
+  with pytest.raises(NotImplementedError, match="earwax"):
+    torchaudio.sox_effects.apply_effects_tensor(WAVE, 16000, [["earwax"]])
+
+
+def test_tutorial_chain_with_reverb(golden):
+  want = golden["effects"]["chain"]
+  out, sr = torchaudio.sox_effects.apply_effects_tensor(
+      WAVE, 16000, [["lowpass", "-1", "300"], ["speed", "0.8"], ["rate", "16000"], ["reverb", "-w"]])
+  assert sr == want["sr"]
+  got = summary(out)
+  assert got["shape"] == want["out"]["shape"]
+  assert got["abssum"] == pytest.approx(want["out"]["abssum"], rel=1e-3)
 
 
 SAVES = [("wav", {}), ("wav", {"encoding": "PCM_S", "bits_per_sample": 16}),

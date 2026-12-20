@@ -94,9 +94,9 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install torch torchaudio --index-url "$TORCH_INDEX"
-      - run: pip install . pytest "pyannote.audio==3.3.2" "speechbrain==1.0.3"
+      - run: pip install ".[kaldi]" pytest "pyannote.audio==3.3.2" "speechbrain==1.0.3"
       - run: python -c "import torchaudio; print(torchaudio.__version__)"
-      - run: pytest -q tests/test_downstream.py -rs
+      - run: pytest -q tests/test_downstream.py tests/test_kaldi_io.py -rs
   with-torchcodec:
     # torchcodec and system FFmpeg present: results must not change, and the
     # prefer_torchcodec setting must work.

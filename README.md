@@ -63,7 +63,8 @@ To turn the hook off, set `TORCHAUDIO_COMPAT_AUTO=0` and call
 | `torchaudio.utils.download_asset` | Restored |
 | `torchaudio.io.StreamReader` (audio and video), `StreamWriter`, `CodecConfig`, `AudioEffector` | Restored, on PyAV |
 | `torchaudio.functional.apply_codec` | Restored |
-| `torchaudio.kaldi_io`, `io.play_audio` | Later |
+| `torchaudio.kaldi_io` | Restored; needs `pip install kaldi_io` (or `torchaudio-compat[kaldi]`), as in 2.8 |
+| `io.play_audio` | Not supported (raises) |
 | `torchaudio.prototype` | Not planned |
 
 Formats: WAV (all PCM, float, mu-law and A-law), FLAC, Ogg Vorbis, Opus, MP3,
@@ -72,18 +73,24 @@ reads, through PyAV. File paths and file-like objects both work.
 
 ### sox effects
 
-`allpass`, `bandpass`, `bandreject`, `bass`, `channels`, `contrast`, `dcshift`,
-`deemph`, `dither`, `equalizer`, `fade`, `gain`, `highpass`, `lowpass`, `norm`,
-`overdrive`, `pad`, `pitch`, `rate`, `remix`, `reverse`, `riaa`, `speed`,
-`tempo`, `treble`, `trim`, `vol`.
+`allpass`, `band`, `bandpass`, `bandreject`, `bass`, `channels`, `chorus`,
+`compand`, `contrast`, `dcshift`, `deemph`, `delay`, `dither`, `downsample`,
+`echo`, `echos`, `equalizer`, `fade`, `flanger`, `gain`, `highpass`,
+`lowpass`, `norm`, `overdrive`, `pad`, `phaser`, `pitch`, `rate`, `remix`,
+`repeat`, `reverb`, `reverse`, `riaa`, `silence`, `speed`, `swap`, `tempo`,
+`treble`, `tremolo`, `trim`, `upsample`, `vad`, `vol`.
 
-They take the same arguments as the sox command line and are built on
-`torchaudio.functional`. Gain, filters, trims and channel changes match sox to
-four decimal places; `rate` and `speed` use torchaudio's resampler and match
-to about 0.1%; `tempo` and `pitch` use a WSOLA like sox's and match within a
-few percent. Any other effect (for example `reverb`, `compand`, `silence`)
-raises `NotImplementedError` naming it, and `effect_names()` lists only the
-supported ones.
+They take the same arguments as the sox command line. `reverb`, `silence`,
+`compand`, `chorus`, `echo`, `echos`, `tremolo` and the simple ones follow
+sox's own algorithms and match torchaudio 2.8 to about six decimal places,
+quirks included (for example, sox's `chorus -s` delays by only 0 to `depth`
+milliseconds, and `echos` feeds each delay line twice the input of the one
+before). Gain, filters, `vad`, `phaser` and `flanger` match to four decimal
+places or better. `rate` and `speed` use torchaudio's resampler and match to
+about 0.1%; `tempo` and `pitch` use a WSOLA like sox's and match within a few
+percent. Any other effect (`stretch`, `sinc`, `loudness`, `earwax`,
+`noisered` and the rest) raises `NotImplementedError` naming it, and
+`effect_names()` lists only the supported ones.
 
 ### torchaudio.io
 
@@ -104,9 +111,9 @@ libsndfile's quality level, roughly.
 ## Matching torchaudio 2.8
 
 The tests compare every result with output recorded from torchaudio 2.8.0 on
-13 files in 13 formats and a small video (`tests/golden/ta28.json` and
-`tests/golden/ta28_io.json`, made by `scripts/record_golden.py` and
-`scripts/record_golden_io.py`). Where 2.8's backends disagreed, this package
+13 files in 13 formats, a small video and 32 more effect chains
+(`tests/golden/ta28.json`, `ta28_io.json` and `ta28_effects.json`, made by the
+`scripts/record_golden*.py` scripts). Where 2.8's backends disagreed, this package
 follows 2.8's default (FFmpeg) backend, which is what code without
 `backend=` got:
 

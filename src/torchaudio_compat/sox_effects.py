@@ -68,12 +68,16 @@ def _position(text, sr, length, last=0):
   return last + _time_samples(text, sr)
 
 
-def _q_from_width(text, freq, default_q=0.707):
-  """Turn a sox width (``1q``, ``100h``, ``0.5k``, ``1o``; bare means ``q``) into Q."""
+def _q_from_width(text, freq, default_q=0.707, bare="q"):
+  """Turn a sox width (``1q``, ``100h``, ``0.5k``, ``1o``) into Q.
+
+  A bare number means ``bare``: Hz for band, bandpass, bandreject and allpass,
+  Q for the others, as in sox.
+  """
   if text is None:
     return default_q
   text = str(text).strip().lower()
-  unit = text[-1] if text[-1] in "qhko" else "q"
+  unit = text[-1] if text[-1] in "qhko" else bare
   value = _num(text[:-1] if text[-1] in "qhko" else text)
   if unit == "q":
     return value
@@ -335,19 +339,19 @@ def _bandpass(x, sr, args):
     const_skirt = True
     args.pop(0)
   freq = _freq(args[0])
-  q = _q_from_width(args[1] if len(args) > 1 else None, freq)
+  q = _q_from_width(args[1] if len(args) > 1 else None, freq, bare="h")
   return _F().bandpass_biquad(x, sr, freq, Q=q, const_skirt_gain=const_skirt), sr
 
 
 def _bandreject(x, sr, args):
   freq = _freq(args[0])
-  q = _q_from_width(args[1] if len(args) > 1 else None, freq)
+  q = _q_from_width(args[1] if len(args) > 1 else None, freq, bare="h")
   return _F().bandreject_biquad(x, sr, freq, Q=q), sr
 
 
 def _allpass(x, sr, args):
   freq = _freq(args[0])
-  q = _q_from_width(args[1] if len(args) > 1 else None, freq)
+  q = _q_from_width(args[1] if len(args) > 1 else None, freq, bare="h")
   return _F().allpass_biquad(x, sr, freq, Q=q), sr
 
 
@@ -415,6 +419,11 @@ _EFFECTS = {
     "remix": _remix, "reverse": _reverse, "riaa": _riaa, "speed": _speed, "tempo": _tempo,
     "treble": _shelf("treble_biquad", 3000.0), "trim": _trim, "vol": _vol,
 }
+
+
+from . import _sox_more  # noqa: E402
+
+_EFFECTS.update(_sox_more.EFFECTS)
 
 
 def effect_names() -> List[str]:

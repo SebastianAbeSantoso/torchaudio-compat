@@ -153,7 +153,7 @@ def test_sox_effects_api():
   se = torchaudio.sox_effects
   se.init_sox_effects()
   se.shutdown_sox_effects()
-  assert "gain" in se.effect_names() and "reverb" not in se.effect_names()
+  assert "gain" in se.effect_names() and "earwax" not in se.effect_names()
   y, sr = se.apply_effects_file(WAV, [["remix", "-"], ["rate", "16000"]])
   assert y.shape == (1, 24000) and sr == 16000
   y, sr = se.apply_effects_file(WAV, [["gain", "-3"]], normalize=False)

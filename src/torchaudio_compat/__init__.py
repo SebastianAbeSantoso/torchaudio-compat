@@ -20,7 +20,7 @@ from . import config  # noqa: F401
 from ._io import get_audio_backend, info, list_audio_backends, load, save, set_audio_backend
 from ._meta import AudioMetaData
 
-__version__ = "0.2.0.dev0"
+__version__ = "0.3.0.dev0"
 
 __all__ = ["install", "installed", "AudioMetaData", "info", "load", "save",
            "list_audio_backends", "get_audio_backend", "set_audio_backend"]
@@ -57,7 +57,7 @@ def install(force=False):
   if not force and _version_tuple(getattr(torchaudio, "__version__", "0")) < (2, 9):
     return False
 
-  from . import _io, backend, functional, io, sox_effects, utils
+  from . import _io, backend, functional, io, kaldi_io, sox_effects, utils
 
   torchaudio.AudioMetaData = AudioMetaData
   torchaudio.info = _io.info
@@ -76,6 +76,9 @@ def install(force=False):
     sys.modules[f"torchaudio.backend.{name}"] = module
   torchaudio.sox_effects = sox_effects
   sys.modules["torchaudio.sox_effects"] = sox_effects
+  if not hasattr(torchaudio, "kaldi_io"):
+    torchaudio.kaldi_io = kaldi_io
+    sys.modules["torchaudio.kaldi_io"] = kaldi_io
 
   # torchaudio.io (StreamReader, StreamWriter, ...) and functional.apply_codec.
   if not hasattr(torchaudio, "io") or not hasattr(torchaudio.io, "StreamReader"):

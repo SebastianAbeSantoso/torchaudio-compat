@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "torchaudio-compat"
-version = "0.2.0.dev0"
+version = "0.3.0.dev0"
 description = "Unofficial: brings back torchaudio.load/info/save, torchaudio.io StreamReader/StreamWriter, sox_effects and apply_codec on torchaudio 2.9+, without torchcodec or system FFmpeg"
 readme = "README.md"
 license = "BSD-2-Clause"
@@ -27,6 +27,7 @@ Changelog = "https://github.com/SebastianAbeSantoso/torchaudio-compat/blob/main/
 
 [project.optional-dependencies]
 test = ["pytest"]
+kaldi = ["kaldi_io"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/torchaudio_compat"]
