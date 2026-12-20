@@ -1,0 +1,123 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"  # weekly, to catch new torch and torchaudio releases
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  TORCH_INDEX: https://download.pytorch.org/whl/cpu
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine check --strict dist/*
+      - name: Install the built wheel and check the startup hook
+        run: |
+          python -m venv /tmp/w
+          /tmp/w/bin/pip install torch torchaudio --index-url "$TORCH_INDEX"
+          /tmp/w/bin/pip install dist/*.whl
+          /tmp/w/bin/python -c "import torchaudio, sys; m = torchaudio.info('tests/data/pcm16_mono_16k.wav'); print(torchaudio.__version__, m); assert m.num_frames == 24000"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install ruff && ruff check .
+  test:
+    # No torchcodec and no FFmpeg libraries are installed here: the setup where
+    # plain torchaudio 2.9+ cannot load audio at all.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: pip install torch torchaudio --index-url ${{ env.TORCH_INDEX }}
+      - run: pip install . pytest
+      - run: python -c "import torch, torchaudio; print(torch.__version__, torchaudio.__version__)"
+      - run: pytest -q tests
+  oldest-torchaudio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+      - run: pip install "torch==2.9.0" "torchaudio==2.9.0" --index-url "$TORCH_INDEX"
+      - run: pip install . pytest
+      - run: pytest -q tests
+  torchaudio-2-8:
+    # The real API still exists here; install() must leave it alone.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install "torch==2.8.0" "torchaudio==2.8.0" --index-url "$TORCH_INDEX"
+      - run: pip install . pytest
+      - run: python -c "import torchaudio; assert torchaudio.__version__.startswith('2.8'), torchaudio.__version__"
+      - run: pytest -q tests
+  downstream:
+    # Libraries that still call the removed API, run unchanged.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install torch torchaudio --index-url "$TORCH_INDEX"
+      - run: pip install . pytest "pyannote.audio==3.3.2" "speechbrain==1.0.3"
+      - run: python -c "import torchaudio; print(torchaudio.__version__)"
+      - run: pytest -q tests/test_downstream.py -rs
+  with-torchcodec:
+    # torchcodec and system FFmpeg present: results must not change, and the
+    # prefer_torchcodec setting must work.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: pip install torch torchaudio torchcodec --index-url "$TORCH_INDEX"
+      - run: pip install . pytest
+      - run: pytest -q tests
+      - name: Load through torchcodec with TORCHAUDIO_COMPAT_PREFER_TORCHCODEC=1
+        env:
+          TORCHAUDIO_COMPAT_PREFER_TORCHCODEC: "1"
+        run: |
+          python - <<'PY'
+          import torchaudio, torchaudio_compat._io as io
+          assert io._has_torchcodec(), "torchcodec did not import"
+          w, sr = torchaudio.load("tests/data/mp3_stereo_44k.mp3")
+          print(w.shape, sr)
+          assert w.shape[0] == 2 and sr == 44100
+          PY

@@ -1,0 +1,20 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+- `torchaudio.load`, `save` and `info` with torchaudio 2.8's arguments, on
+  soundfile and PyAV (bundled libsndfile and FFmpeg), with no torchcodec or
+  system FFmpeg needed. torchcodec is used last, or first with
+  `TORCHAUDIO_COMPAT_PREFER_TORCHCODEC=1`.
+- `AudioMetaData`, `list_audio_backends`, `get_audio_backend`, `set_audio_backend`.
+- `torchaudio.backend.common`, `soundfile_backend`, `sox_io_backend`, `no_backend`.
+- `torchaudio.sox_effects` with 27 common effects on `torchaudio.functional`;
+  other effects raise `NotImplementedError` naming the effect.
+- `torchaudio.utils.download_asset`.
+- Startup hook, so `import torchaudio` alone restores the API; does nothing on
+  torchaudio older than 2.9. `TORCHAUDIO_COMPAT_AUTO=0` turns it off.
+- Tested against saved torchaudio 2.8.0 output on 13 files, with pyannote.audio
+  3.3 and SpeechBrain 1.0 running unchanged, on Linux, Windows and macOS with
+  Python 3.10 to 3.14 and torchaudio 2.9 to the latest.
+- Code style: Google Python style (2-space indents), PEP 257 imperative
+  docstrings, American spelling, checked with ruff.

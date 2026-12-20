@@ -1,0 +1,138 @@
+# torchaudio-compat
+
+**Unofficial.** Brings back the audio I/O API that torchaudio 2.9 removed, so
+old code runs unchanged on torchaudio 2.9 and later, with no torchcodec and no
+system FFmpeg needed.
+
+Not made by, endorsed by or affiliated with Meta or the PyTorch Foundation.
+
+## Why
+
+torchaudio 2.9 (late 2025) moved decoding to torchcodec and dropped the rest of
+its I/O layer. On a fresh install, code that worked for years now fails:
+
+- `torchaudio.load()` raises `ImportError: TorchCodec is required`, and once
+  torchcodec is installed it still needs FFmpeg libraries on the system.
+- `torchaudio.info`, `torchaudio.AudioMetaData`, `list_audio_backends`,
+  `set_audio_backend` and `get_audio_backend` are gone, so libraries such as
+  pyannote.audio 3.x and SpeechBrain 1.0 fail at import or on first use.
+- `torchaudio.sox_effects`, the old `torchaudio.backend.*` modules and
+  `torchaudio.utils.download_asset` are gone.
+- `load(normalize=False)`, `format=` and `backend=` are ignored.
+
+The only fixes were to pin torchaudio 2.8, which pins torch 2.8 and has no
+wheels for Python 3.14, or to rewrite the code.
+
+## Install
+
+```bash
+pip install torchaudio-compat
+```
+
+That's it. Existing code keeps working:
+
+```python
+import torchaudio
+
+print(torchaudio.info("speech.wav"))
+waveform, sample_rate = torchaudio.load("speech.wav")
+waveform, sample_rate = torchaudio.sox_effects.apply_effects_tensor(
+    waveform, sample_rate, [["speed", "1.1"], ["rate", str(sample_rate)], ["gain", "-n"]])
+torchaudio.save("out.flac", waveform, sample_rate)
+```
+
+A startup hook adds the old names the first time `torchaudio` is imported. It
+uses soundfile and PyAV, whose wheels bundle libsndfile and FFmpeg, so nothing
+else needs installing. On torchaudio older than 2.9 the hook does nothing, and
+installing this package never upgrades torch or torchaudio.
+
+To turn the hook off, set `TORCHAUDIO_COMPAT_AUTO=0` and call
+`torchaudio_compat.install()` yourself, or not at all.
+
+## What comes back
+
+| API | Status |
+| --- | --- |
+| `torchaudio.load` with `frame_offset`, `num_frames`, `normalize`, `channels_first`, `format`, `backend` | Restored |
+| `torchaudio.save` with `format`, `encoding`, `bits_per_sample`, `backend` | Restored |
+| `torchaudio.info`, `torchaudio.AudioMetaData` | Restored |
+| `list_audio_backends`, `get_audio_backend`, `set_audio_backend` | Restored |
+| `torchaudio.backend.common`, `soundfile_backend`, `sox_io_backend`, `no_backend` | Restored, with 2.8's deprecation warnings |
+| `torchaudio.sox_effects.apply_effects_tensor`, `apply_effects_file`, `effect_names`, `init_sox_effects`, `shutdown_sox_effects` | Common effects (below) |
+| `torchaudio.utils.download_asset` | Restored |
+| `torchaudio.io.StreamReader`, `StreamWriter`, `functional.apply_codec` | Planned for 0.2 |
+| `torchaudio.kaldi_io`, `io.play_audio` | Later |
+| `torchaudio.prototype` | Not planned |
+
+Formats: WAV (all PCM, float, mu-law and A-law), FLAC, Ogg Vorbis, Opus, MP3,
+AIFF, SPHERE and the rest of libsndfile, plus AAC/M4A and the other formats FFmpeg
+reads, through PyAV. File paths and file-like objects both work.
+
+### sox effects
+
+`allpass`, `bandpass`, `bandreject`, `bass`, `channels`, `contrast`, `dcshift`,
+`deemph`, `dither`, `equalizer`, `fade`, `gain`, `highpass`, `lowpass`, `norm`,
+`overdrive`, `pad`, `pitch`, `rate`, `remix`, `reverse`, `riaa`, `speed`,
+`tempo`, `treble`, `trim`, `vol`.
+
+They take the same arguments as the sox command line and are built on
+`torchaudio.functional`. Gain, filters, trims and channel changes match sox to
+four decimal places; `rate` and `speed` use torchaudio's resampler and match
+to about 0.1%; `tempo` and `pitch` use a WSOLA like sox's and match within a
+few percent. Any other effect (for example `reverb`, `compand`, `silence`)
+raises `NotImplementedError` naming it, and `effect_names()` lists only the
+supported ones.
+
+## Matching torchaudio 2.8
+
+The tests compare every result with output recorded from torchaudio 2.8.0 on
+13 files in 13 formats (`tests/golden/ta28.json`, made by
+`scripts/record_golden.py`). Where 2.8's backends disagreed, this package
+follows 2.8's default (FFmpeg) backend, which is what code without
+`backend=` got:
+
+- `load(normalize=False)` returns int16 for 16-bit, mu-law and A-law, int32 for
+  24-bit (shifted left 8 bits) and 32-bit, and uint8 for unsigned 8-bit,
+  for FLAC as well as WAV.
+- `save()` writes 16-bit PCM WAV by default, whatever the tensor's dtype.
+- `info()` reports MP3 files as `"MP3"`.
+
+Known differences:
+
+- AAC: 2.8's `info()` reported the number of AAC packets as `num_frames`, and
+  `load()` kept the encoder's end padding. Here `num_frames` is the sample
+  count, and loads are a few hundred samples shorter; the samples themselves
+  match.
+- `backend="sox"` is served by soundfile or PyAV, with a warning.
+- `buffer_size` and `compression` are accepted and ignored.
+
+## Settings
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `TORCHAUDIO_COMPAT_AUTO` | on | Set to `0` to turn off the startup hook. |
+| `TORCHAUDIO_COMPAT_PREFER_TORCHCODEC` (or `torchaudio_compat.config.prefer_torchcodec`) | off | Off: `load()` decodes with soundfile, then PyAV, and uses torchcodec only for files neither reads, so results are the same on every machine. On: tries torchcodec first, as torchaudio 2.9+ does (calls with `normalize=False` still skip it). |
+
+## Development
+
+```bash
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+pip install ".[test]"   # a regular install, so the startup hook is in place
+pytest -q tests
+ruff check .
+```
+
+The scripts in `tests/scripts` import only `torchaudio`, so they also check the
+startup hook. Reinstall after changing the code.
+
+To re-record the golden file, use an environment with torchaudio 2.8.0,
+libsox and FFmpeg:
+
+```bash
+python scripts/record_golden.py tests/data tests/golden/ta28.json
+```
+
+## License
+
+BSD 2-Clause. Parts are adapted from torchaudio 2.8.0, also BSD 2-Clause; see
+[NOTICE](NOTICE).
