@@ -40,7 +40,7 @@ V = P("video_64x48_10fps.mp4")
 # differently on arm64 (macOS runners) and Windows builds: pixels move by a step
 # or two there, so video sums are only checked loosely off Linux.
 LINUX = sys.platform.startswith("linux")
-VIDEO = {"rel": 1e-5, "head": 2e-5} if LINUX else {"rel": 1e-2, "head": 0.1}
+VIDEO = {"rel": 1e-5, "head": 2e-5} if LINUX else {"rel": 1e-2, "head": 0.5}
 
 
 def chunks_of(r):

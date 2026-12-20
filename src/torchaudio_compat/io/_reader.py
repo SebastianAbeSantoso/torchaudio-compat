@@ -154,8 +154,10 @@ def _bits_per_sample(stream):
 class _Output:
   """One output stream: a filter chain and a buffer of decoded frames."""
 
-  def __init__(self, reader, source_index, kind, frames_per_chunk, buffer_chunk_size, desc):
-    self.reader = reader
+  def __init__(self, container, source_index, kind, frames_per_chunk, buffer_chunk_size, desc):
+    # Hold the container, not the reader: a cycle would keep the file open until
+    # the garbage collector runs, and Windows cannot delete an open file.
+    self.container = container
     self.source_index = source_index
     self.kind = kind
     self.frames_per_chunk = frames_per_chunk
@@ -169,7 +171,7 @@ class _Output:
     self.warned = False
 
   def _params(self, frame):
-    stream = self.reader._container.streams[self.source_index]
+    stream = self.container.streams[self.source_index]
     if self.kind == "audio":
       return {"format": frame.format.name, "sample_rate": frame.sample_rate,
               "layout": _filters.audio_layout(frame), "time_base": frame.time_base or stream.time_base}
@@ -494,7 +496,7 @@ class StreamReader:
     if frames_per_chunk == 0 or frames_per_chunk < -1:
       raise ValueError(f"frames_per_chunk must be positive or -1, got {frames_per_chunk}")
     self._decoder(i, decoder, decoder_option)
-    out = _Output(self, i, kind, frames_per_chunk, buffer_chunk_size, desc)
+    out = _Output(self._container, i, kind, frames_per_chunk, buffer_chunk_size, desc)
     self._outputs.append(out)
     try:
       self._probe(out)
