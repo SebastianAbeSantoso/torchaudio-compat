@@ -156,9 +156,12 @@ Known differences:
   Windows, as they did in 2.8, because swscale rounds differently per platform.
 - `apply_codec` went through sox in 2.8; here it goes through libsndfile, so
   mu-law rounds slightly differently and MP3 output keeps the input length
-  (sox added LAME's padding).
+  (sox kept LAME's 1105-sample delay at the start). `compression` works as in
+  sox (MP3 bit rate in kbps, or `-0` to `-9` for variable bit rate; Vorbis
+  quality 0 to 10) and loses about as much of the signal as 2.8 did, within
+  1 dB; Vorbis quality below 0 is treated as 0.
 - `backend="sox"` is served by soundfile or PyAV, with a warning.
-- `buffer_size` and `compression` are accepted and ignored.
+- `load`'s `buffer_size` and `save`'s `compression` are accepted and ignored.
 
 ## Settings
 

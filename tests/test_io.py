@@ -418,3 +418,37 @@ def test_apply_codec_mp3(gold):
   assert got.shape == (2, 16000)
   got = torchaudio.functional.apply_codec(WAVE, 16000, "mp3", channels_first=False)
   assert got.shape == (16000, 2)
+
+
+def _noisy():
+  g = torch.Generator().manual_seed(0)
+  t = torch.arange(32000) / 16000
+  return (0.3 * torch.sin(2 * torch.pi * 440 * t) + 0.2 * torch.sin(2 * torch.pi * 3100 * t)
+          + 0.05 * torch.randn(32000, generator=g)).unsqueeze(0)
+
+
+def _snr(x, y):
+  import numpy as np
+  a, b = x[0].double().numpy(), y[0].double().numpy()
+  best = None
+  for d in range(0, 1700):
+    m = min(len(a), len(b) - d)
+    e = float(((b[d:d + m] - a[:m]) ** 2).sum())
+    if best is None or e < best[0]:
+      best = (e, m)
+  return 10 * float(np.log10(float((a[:best[1]] ** 2).sum()) / max(best[0], 1e-12)))
+
+
+@pytest.mark.parametrize("key,fmt,kwargs", [
+    ("mp3", "mp3", {}), ("mp3_32", "mp3", dict(compression=32)),
+    ("mp3_128", "mp3", dict(compression=128)), ("mp3_v0", "mp3", dict(compression=-0.0)),
+    ("mp3_v4", "mp3", dict(compression=-4.2)), ("mp3_v9", "mp3", dict(compression=-9)),
+    ("ogg", "ogg", {}), ("ogg_0", "ogg", dict(compression=0)),
+    ("ogg_6", "ogg", dict(compression=6)), ("ogg_10", "ogg", dict(compression=10)),
+])
+def test_apply_codec_compression_matches_sox_quality(gold, key, fmt, kwargs):
+  # sox read `compression` as an MP3 bit rate or quality and a Vorbis quality;
+  # the result should lose as much of the signal as 2.8's did.
+  x = _noisy()
+  got = _snr(x, torchaudio.functional.apply_codec(x, 16000, fmt, **kwargs))
+  assert got == pytest.approx(gold["codec_quality"][key], abs=1.0)

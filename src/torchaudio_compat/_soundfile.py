@@ -212,7 +212,7 @@ _SF_FORMAT = {"wav": "WAV", "amb": "WAV", "flac": "FLAC", "ogg": "OGG", "vorbis"
 
 
 def save(uri, src, sample_rate, channels_first=True, fmt="wav", encoding=None,
-         bits_per_sample=None):
+         bits_per_sample=None, options=None):
   if src.ndim != 2:
     raise ValueError(f"Expected 2D Tensor, got {src.ndim}D.")
   subtype = _subtype(src.dtype, fmt, encoding, bits_per_sample)
@@ -227,4 +227,4 @@ def save(uri, src, sample_rate, channels_first=True, fmt="wav", encoding=None,
   elif data.dtype not in (torch.int16, torch.int32, torch.float32, torch.float64):
     data = data.to(torch.float32)
   arr = np.ascontiguousarray(data.numpy())
-  soundfile.write(uri, arr, sample_rate, subtype=subtype, format=_SF_FORMAT[fmt])
+  soundfile.write(uri, arr, sample_rate, subtype=subtype, format=_SF_FORMAT[fmt], **(options or {}))

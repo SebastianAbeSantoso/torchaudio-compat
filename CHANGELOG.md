@@ -13,6 +13,13 @@
   effect that torchaudio 2.8's `apply_effects_tensor` could run now works.
   `stat` and `stats` print sox's report to stderr; `synth`'s noise uses other
   random numbers than sox, and `synth pluck` (which failed in 2.8 too) raises.
+- `apply_codec` now uses `compression` as sox did (MP3 bit rate or VBR
+  quality, Vorbis quality) instead of ignoring it, and Vorbis defaults to
+  quality 3 and MP3 to LAME's default bit rate, as in 2.8. Tested with
+  descript-audiotools' MP3 and Ogg presets.
+- Tested unchanged on lhotse, descript-audiotools, silero-vad, open-unmix,
+  vocos, encodec and torch-audiomentations: every check that passes on 2.8
+  passes on the shim.
 - `ladspa` and `noisered` still raise `NotImplementedError`: 2.8 could not run
   them either (it had no LADSPA plugins, and raised `RuntimeError` for
   `noisered`).

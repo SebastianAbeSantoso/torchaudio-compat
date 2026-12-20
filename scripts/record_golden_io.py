@@ -235,5 +235,34 @@ for name, kw in {"wav_ulaw": dict(format="wav", encoding="ULAW", bits_per_sample
                  "gsm": dict(format="gsm")}.items():
     C[name] = safe(lambda kw=kw: summary(F.apply_codec(wcf, 16000, **kw)))
 C["mp3_tc"] = safe(lambda: summary(F.apply_codec(wave, 16000, "mp3", channels_first=False)))
+
+# How much each compression setting degrades a noisy signal (SNR in dB, after lining
+# the output up with the input, since sox kept LAME's delay).
+import numpy as np
+gq = torch.Generator().manual_seed(0)
+tq = torch.arange(32000) / 16000
+noisy = (0.3 * torch.sin(2 * torch.pi * 440 * tq) + 0.2 * torch.sin(2 * torch.pi * 3100 * tq)
+         + 0.05 * torch.randn(32000, generator=gq)).unsqueeze(0)
+
+
+def snr(y):
+    a, b = noisy[0].double().numpy(), y[0].double().numpy()
+    best = None
+    for d in range(0, 1700):
+        m = min(len(a), len(b) - d)
+        e = float(((b[d:d + m] - a[:m]) ** 2).sum())
+        if best is None or e < best[0]:
+            best = (e, m)
+    return 10 * float(np.log10(float((a[:best[1]] ** 2).sum()) / max(best[0], 1e-12)))
+
+
+Q = res["codec_quality"] = {}
+for name, kw in {"mp3": {}, "mp3_32": dict(compression=32), "mp3_128": dict(compression=128),
+                 "mp3_v0": dict(compression=-0.0), "mp3_v4": dict(compression=-4.2),
+                 "mp3_v9": dict(compression=-9)}.items():
+    Q[name] = safe(lambda kw=kw: snr(F.apply_codec(noisy, 16000, "mp3", **kw)))
+for name, kw in {"ogg": {}, "ogg_0": dict(compression=0), "ogg_6": dict(compression=6),
+                 "ogg_10": dict(compression=10)}.items():
+    Q[name] = safe(lambda kw=kw: snr(F.apply_codec(noisy, 16000, "ogg", **kw)))
 json.dump(res, open(out, "w"), indent=1)
-print({k: sum("error" not in json.dumps(v)[:20] for v in res[k].values()) for k in ("reader", "writer", "effector", "codec")})
+print({k: sum("error" not in json.dumps(v)[:20] for v in res[k].values()) for k in ("reader", "writer", "effector", "codec", "codec_quality")})
