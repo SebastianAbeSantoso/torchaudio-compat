@@ -1,9 +1,8 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-20)
 
-The first version meant for PyPI.
-
+First PyPI release.
 
 - 4 more sox effects: `sinc` (low-pass, high-pass, band-pass and band-reject,
   with `-a`, `-b`, `-t` and `-n`), `loudness`, `earwax` and `stretch`. All four
