@@ -75,22 +75,28 @@ reads, through PyAV. File paths and file-like objects both work.
 
 `allpass`, `band`, `bandpass`, `bandreject`, `bass`, `channels`, `chorus`,
 `compand`, `contrast`, `dcshift`, `deemph`, `delay`, `dither`, `downsample`,
-`echo`, `echos`, `equalizer`, `fade`, `flanger`, `gain`, `highpass`,
-`lowpass`, `norm`, `overdrive`, `pad`, `phaser`, `pitch`, `rate`, `remix`,
-`repeat`, `reverb`, `reverse`, `riaa`, `silence`, `speed`, `swap`, `tempo`,
-`treble`, `tremolo`, `trim`, `upsample`, `vad`, `vol`.
+`earwax`, `echo`, `echos`, `equalizer`, `fade`, `flanger`, `gain`, `highpass`,
+`loudness`, `lowpass`, `norm`, `overdrive`, `pad`, `phaser`, `pitch`, `rate`,
+`remix`, `repeat`, `reverb`, `reverse`, `riaa`, `silence`, `sinc`, `speed`,
+`stretch`, `swap`, `tempo`, `treble`, `tremolo`, `trim`, `upsample`, `vad`, `vol`.
 
 They take the same arguments as the sox command line. `reverb`, `silence`,
-`compand`, `chorus`, `echo`, `echos`, `tremolo` and the simple ones follow
-sox's own algorithms and match torchaudio 2.8 to about six decimal places,
-quirks included (for example, sox's `chorus -s` delays by only 0 to `depth`
-milliseconds, and `echos` feeds each delay line twice the input of the one
-before). Gain, filters, `vad`, `phaser` and `flanger` match to four decimal
-places or better. `rate` and `speed` use torchaudio's resampler and match to
-about 0.1%; `tempo` and `pitch` use a WSOLA like sox's and match within a few
-percent. Any other effect (`stretch`, `sinc`, `loudness`, `earwax`,
-`noisered` and the rest) raises `NotImplementedError` naming it, and
-`effect_names()` lists only the supported ones.
+`compand`, `chorus`, `echo`, `echos`, `tremolo`, `sinc`, `loudness`, `earwax`,
+`stretch` and the simple ones follow sox's own algorithms and match torchaudio
+2.8 to about six decimal places, quirks included (for example, sox's
+`chorus -s` delays by only 0 to `depth` milliseconds, `echos` feeds each delay
+line twice the input of the one before, and `sinc 300-3k` inverts the signal,
+as sox's band-pass does). Gain, filters, `vad`, `phaser` and `flanger` match to
+four decimal places or better. `rate` and `speed` use torchaudio's resampler
+and match to about 0.1%; `tempo` and `pitch` use a WSOLA like sox's and match
+within a few percent. `sinc` supports linear phase only, so `-M`, `-I` and `-p`
+raise `NotImplementedError`.
+
+Effects 2.8 ran that this package does not yet (`bend`, `biquad`, `divide`,
+`fir`, `firfit`, `hilbert`, `ladspa`, `mcompand`, `oops`, `stat`, `stats`,
+`synth`) raise `NotImplementedError` naming the effect, and `effect_names()`
+lists only the supported ones. `noisered` and `noiseprof` were never available
+in torchaudio's `apply_effects_tensor`, so they raise too.
 
 ### torchaudio.io
 

@@ -20,7 +20,9 @@ torchaudio_compat.install()
 
 HERE = pathlib.Path(__file__).parent
 GOLD = json.loads((HERE / "golden" / "ta28_effects.json").read_text())["effects"]
-UNSUPPORTED = {"stretch", "sinc_band", "sinc_low", "earwax", "loudness"}
+# torchaudio 2.8 never offered noisered (or noiseprof) in apply_effects_tensor;
+# its error was a RuntimeError, and this package raises NotImplementedError, a subclass.
+UNSUPPORTED = {"noisered"}
 
 
 @pytest.fixture(scope="module")
@@ -56,13 +58,15 @@ def test_effect_matches_sox(recorded, key):
 
 @pytest.mark.parametrize("key", sorted(UNSUPPORTED))
 def test_unsupported_effects_say_so(recorded, key):
+  assert GOLD[key]["error"] == "RuntimeError"
   assert recorded[key]["error"] == "NotImplementedError"
 
 
 def test_effect_names_lists_new_effects():
   names = torchaudio.sox_effects.effect_names()
   for name in ("reverb", "silence", "vad", "echo", "echos", "compand", "chorus", "phaser",
-               "flanger", "tremolo", "repeat", "delay", "swap", "band"):
+               "flanger", "tremolo", "repeat", "delay", "swap", "band", "sinc", "loudness",
+               "earwax", "stretch"):
     assert name in names
 
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- 4 more sox effects: `sinc` (low-pass, high-pass, band-pass and band-reject,
+  with `-a`, `-b`, `-t` and `-n`), `loudness`, `earwax` and `stretch`. All four
+  match torchaudio 2.8's sox output to the 32-bit sample precision.
+- `sinc`'s minimum and intermediate phase options (`-M`, `-I`, `-p`) raise
+  `NotImplementedError`.
+- Every sox effect that torchaudio 2.8's `apply_effects_tensor` ran is now
+  supported, except `bend`, `biquad`, `divide`, `fir`, `firfit`, `hilbert`,
+  `ladspa`, `mcompand`, `oops`, `stat`, `stats` and `synth`. `noisered` was never
+  one of them (2.8 raised `RuntimeError` for it), so it still raises.
+
 ## 0.3.0 (unreleased)
 
 - 16 more sox effects: `reverb`, `silence`, `vad`, `echo`, `echos`, `compand`,

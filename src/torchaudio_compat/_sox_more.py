@@ -1,7 +1,8 @@
 # Copyright 2026 The torchaudio-compat authors.
 # SPDX-License-Identifier: BSD-2-Clause
 """More sox effects: reverb, silence, vad, echo, echos, phaser, flanger, tremolo,
-repeat, delay, swap, downsample, upsample and band.
+repeat, delay, swap, downsample, upsample, band, compand, chorus, earwax,
+stretch, sinc and loudness.
 
 reverb and silence follow the algorithms of sox 14.4 (reverb.c, by Rob Sykes,
 and silence.c, by Chris Bagwell), re-implemented here from their published
@@ -730,7 +731,10 @@ def _stretch(x, sr, args):
   window = _num(args[1]) if len(args) > 1 else 20.0
   # args[2] is the fade shape; sox only has "lin".
   shift = _num(args[3]) if len(args) > 3 else (1.0 if factor <= 1.0 else 0.8)
-  fading = _num(args[4]) if len(args) > 4 else min(1.0 - shift, 0.5)
+  # By default the fade covers the part of each output window that overlaps the
+  # next one, at most half the window.
+  overlap = 1.0 - (factor * shift if factor < 1.0 else shift)
+  fading = _num(args[4]) if len(args) > 4 else min(overlap, 0.5)
   fading = max(fading, 0.0)
   data = x.detach().cpu().to(torch.float64).numpy()
   chans = [_stretch_channel(c, sr, factor, window, shift, fading) for c in data]
@@ -902,3 +906,93 @@ def _sinc(x, sr, args):
 
 
 EFFECTS["sinc"] = _sinc
+
+
+# ---------------------------------------------------------------------------
+# loudness (sox loudness.c): a linear-phase FIR that changes the gain by the
+# difference between two ISO 226 equal-loudness contours.
+
+_ISO226 = (  # frequency, alpha_f, L_U, T_f
+    (20, 0.532, -31.6, 78.5), (25, 0.506, -27.2, 68.7), (31.5, 0.480, -23.0, 59.5),
+    (40, 0.455, -19.1, 51.1), (50, 0.432, -15.9, 44.0), (63, 0.409, -13.0, 37.5),
+    (80, 0.387, -10.3, 31.5), (100, 0.367, -8.1, 26.5), (125, 0.349, -6.2, 22.1),
+    (160, 0.330, -4.5, 17.9), (200, 0.315, -3.1, 14.4), (250, 0.301, -2.0, 11.4),
+    (315, 0.288, -1.1, 8.6), (400, 0.276, -0.4, 6.2), (500, 0.267, 0.0, 4.4),
+    (630, 0.259, 0.3, 3.0), (800, 0.253, 0.5, 2.2), (1000, 0.250, 0.0, 2.4),
+    (1250, 0.246, -2.7, 3.5), (1600, 0.244, -4.1, 1.7), (2000, 0.243, -1.0, -1.3),
+    (2500, 0.243, 1.7, -4.2), (3150, 0.243, 2.5, -6.0), (4000, 0.242, 1.2, -5.4),
+    (5000, 0.242, -2.1, -1.5), (6300, 0.245, -7.1, 6.0), (8000, 0.254, -11.2, 12.6),
+    (10000, 0.271, -10.7, 13.9), (12500, 0.301, -3.1, 12.3),
+)
+
+
+def _iso226_spl(phon, af, lu, tf):
+  a = 4.47e-3 * (10 ** (0.025 * phon) - 1.15) + (0.4 * 10 ** ((tf + lu) / 10 - 9)) ** af
+  return 10 / af * math.log10(a) - lu + 94
+
+
+def _natural_spline(xs, ys):
+  """Second derivatives of the natural cubic spline through (xs, ys), as sox computes them."""
+  n = len(xs)
+  y2 = [0.0] * n
+  u = [0.0] * n
+  for i in range(1, n - 1):
+    sig = (xs[i] - xs[i - 1]) / (xs[i + 1] - xs[i - 1])
+    p = sig * y2[i - 1] + 2
+    y2[i] = (sig - 1) / p
+    d = (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]) - (ys[i] - ys[i - 1]) / (xs[i] - xs[i - 1])
+    u[i] = (6 * d / (xs[i + 1] - xs[i - 1]) - sig * u[i - 1]) / p
+  y2[n - 1] = 0.0
+  for i in range(n - 2, -1, -1):
+    y2[i] = y2[i] * y2[i + 1] + u[i]
+  return np.array(y2)
+
+
+def _spline_eval(xs, ys, y2, x):
+  xs = np.asarray(xs)
+  ys = np.asarray(ys)
+  hi = np.clip(np.searchsorted(xs, x, side="right"), 1, len(xs) - 1)
+  lo = hi - 1
+  d = xs[hi] - xs[lo]
+  a = (xs[hi] - x) / d
+  b = (x - xs[lo]) / d
+  return a * ys[lo] + b * ys[hi] + ((a ** 3 - a) * y2[lo] + (b ** 3 - b) * y2[hi]) * d * d / 6
+
+
+def _loudness_filter(num_taps, start, delta, rate):
+  fs = [0.0]
+  spl = [delta * 0.2]
+  for f, af, lu, tf in _ISO226:
+    fs.append(math.log(f))
+    spl.append(_iso226_spl(start + delta, af, lu, tf) - _iso226_spl(start, af, lu, tf))
+  fs.append(math.log(100000.0))
+  spl.append(spl[0])
+  y2 = _natural_spline(fs, spl)
+  size = 8192
+  while size < rate / 2:
+    size <<= 1
+  freqs = rate * np.arange(size // 2 + 1) / size
+  gain_db = np.where(freqs < 1, spl[0], _spline_eval(fs, spl, y2, np.log(np.maximum(freqs, 1.0))))
+  impulse = np.fft.irfft(10 ** (gain_db / 20), size)
+  h = impulse[(size - num_taps // 2 + np.arange(num_taps)) % size]
+  beta = _kaiser_beta(40 + 2.0 / 3 * abs(delta), 0.1)
+  pos = 2.0 * np.arange(num_taps) / (num_taps - 1) - 1
+  return h * np.i0(beta * np.sqrt(np.maximum(1 - pos * pos, 0.0))) / np.i0(beta)
+
+
+def _loudness(x, sr, args):
+  delta = _num(args[0]) if len(args) > 0 else -10.0
+  start = _num(args[1]) if len(args) > 1 else 65.0
+  if len(args) > 2:
+    raise ValueError("loudness takes at most two values: gain and reference")
+  if not -50 <= delta <= 15:
+    raise ValueError("loudness gain must be between -50 and 15 dB")
+  if not 50 <= start <= 75:
+    raise ValueError("loudness reference must be between 50 and 75 phon")
+  h = _loudness_filter(2 * 1023 + 1, start, delta, sr)
+  data = x.detach().cpu().to(torch.float64).numpy()
+  out = np.clip(_fir_same(data, h), -1.0, 1.0)
+  return torch.from_numpy(np.ascontiguousarray(out)).to(x.dtype), sr
+
+
+EFFECTS["loudness"] = _loudness

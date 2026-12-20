@@ -100,8 +100,8 @@ def test_sox_effects(golden, key):
 
 
 def test_unsupported_effect_says_which():
-  with pytest.raises(NotImplementedError, match="earwax"):
-    torchaudio.sox_effects.apply_effects_tensor(WAVE, 16000, [["earwax"]])
+  with pytest.raises(NotImplementedError, match="synth"):
+    torchaudio.sox_effects.apply_effects_tensor(WAVE, 16000, [["synth", "1", "sine", "440"]])
 
 
 def test_tutorial_chain_with_reverb(golden):
