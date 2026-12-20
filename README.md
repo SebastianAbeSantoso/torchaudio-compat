@@ -1,208 +1,227 @@
 # torchaudio-compat
 
-**Unofficial.** Brings back the audio I/O API that torchaudio 2.9 removed, so
-old code runs unchanged on torchaudio 2.9 and later, with no torchcodec and no
-system FFmpeg needed.
+**Unofficial compatibility package for [TorchAudio](https://github.com/pytorch/audio).**
+This independent project is not affiliated with or endorsed by Meta or the PyTorch Foundation.
 
-Not made by, endorsed by or affiliated with Meta or the PyTorch Foundation.
+[Installation](#installation) · [Usage](#usage) · [Supported APIs](#supported-apis) · [SoX effects](#sox-effects) · [Configuration](#configuration) · [Limitations](#limitations) · [Testing](#testing) · [License](#license) · [Changelog](https://github.com/SebastianAbeSantoso/torchaudio-compat/blob/main/CHANGELOG.md)
 
-## Why
+`torchaudio-compat` restores the audio I/O and effects APIs from TorchAudio 2.8
+on TorchAudio 2.9 and later. Existing applications can keep `import torchaudio`
+and calls such as `torchaudio.info()`, `torchaudio.load()` and `StreamReader`.
 
-torchaudio 2.9 (late 2025) moved decoding to torchcodec and dropped the rest of
-its I/O layer. On a fresh install, code that worked for years now fails:
-
-- `torchaudio.load()` raises `ImportError: TorchCodec is required`, and once
-  torchcodec is installed it still needs FFmpeg libraries on the system.
-- `torchaudio.info`, `torchaudio.AudioMetaData`, `list_audio_backends`,
-  `set_audio_backend` and `get_audio_backend` are gone, so libraries such as
-  pyannote.audio 3.x and SpeechBrain 1.0 fail at import or on first use.
-- `torchaudio.io` (`StreamReader`, `StreamWriter`, `AudioEffector`),
-  `torchaudio.sox_effects`, `functional.apply_codec`, the old
-  `torchaudio.backend.*` modules and `torchaudio.utils.download_asset` are gone.
-- `load(normalize=False)`, `format=` and `backend=` are ignored.
-
-The only fixes were to pin torchaudio 2.8, which pins torch 2.8 and has no
-wheels for Python 3.14, or to rewrite the code.
-
-## Install
+## Installation
 
 ```bash
-pip install torchaudio-compat
+python -m pip install torchaudio-compat
 ```
 
-That's it. Existing code keeps working:
+Requires Python 3.10 or later. Install the package in the same environment as
+your application. If Python is already running, **restart the interpreter or
+notebook kernel** so the startup hook can run.
+
+Pip installs TorchAudio, SoundFile, PyAV and NumPy as needed. The SoundFile
+and PyAV wheels include libsndfile and FFmpeg, so you can use the default
+backends without installing TorchCodec or system FFmpeg.
+
+For applications that use `torchaudio.kaldi_io`, install the optional Kaldi dependency.
+
+```bash
+python -m pip install "torchaudio-compat[kaldi]"
+```
+
+## Usage
+
+The first `import torchaudio` activates the compatibility layer on TorchAudio
+2.9 and later. On earlier versions, the original APIs remain in place.
+
+### Read and convert audio
+
+This example prints the metadata for `speech.wav` and saves the first five
+seconds as FLAC. By default, `load()` returns a `float32` tensor with shape
+`[channels, frames]` and the sample rate in Hz.
 
 ```python
 import torchaudio
 
-print(torchaudio.info("speech.wav"))
-waveform, sample_rate = torchaudio.load("speech.wav")
-waveform, sample_rate = torchaudio.sox_effects.apply_effects_tensor(
-    waveform, sample_rate, [["speed", "1.1"], ["rate", str(sample_rate)], ["gain", "-n"]])
-torchaudio.save("out.flac", waveform, sample_rate)
+metadata = torchaudio.info("speech.wav")
+print(metadata)
+
+waveform, sample_rate = torchaudio.load(
+    "speech.wav", num_frames=5 * metadata.sample_rate
+)
+torchaudio.save("preview.flac", waveform, sample_rate)
 ```
 
-A startup hook adds the old names the first time `torchaudio` is imported. It
-uses soundfile and PyAV, whose wheels bundle libsndfile and FFmpeg, so nothing
-else needs installing. On torchaudio older than 2.9 the hook does nothing, and
-installing this package never upgrades torch or torchaudio.
+### Stream audio in chunks
 
-To turn the hook off, set `TORCHAUDIO_COMPAT_AUTO=0` and call
-`torchaudio_compat.install()` yourself, or not at all.
+For longer recordings, use `StreamReader` to process one chunk at a time.
+At 16 kHz, each full chunk below contains one second of audio. The final
+chunk may be shorter.
 
-## What comes back
+```python
+from torchaudio.io import StreamReader
 
-| API | Status |
+reader = StreamReader("speech.wav")
+reader.add_basic_audio_stream(frames_per_chunk=16000, sample_rate=16000)
+
+for (chunk,) in reader.stream():
+    if chunk is not None:
+        print(chunk.shape)  # [frames, channels]
+```
+
+## Supported APIs
+
+All names below are relative to `torchaudio`.
+
+| Area | API |
 | --- | --- |
-| `torchaudio.load` with `frame_offset`, `num_frames`, `normalize`, `channels_first`, `format`, `backend` | Restored |
-| `torchaudio.save` with `format`, `encoding`, `bits_per_sample`, `backend` | Restored |
-| `torchaudio.info`, `torchaudio.AudioMetaData` | Restored |
-| `list_audio_backends`, `get_audio_backend`, `set_audio_backend` | Restored |
-| `torchaudio.backend.common`, `soundfile_backend`, `sox_io_backend`, `no_backend` | Restored, with 2.8's deprecation warnings |
-| `torchaudio.sox_effects.apply_effects_tensor`, `apply_effects_file`, `effect_names`, `init_sox_effects`, `shutdown_sox_effects` | Every effect 2.8 could run (below) |
-| `torchaudio.utils.download_asset` | Restored |
-| `torchaudio.io.StreamReader` (audio and video), `StreamWriter`, `CodecConfig`, `AudioEffector` | Restored, on PyAV |
-| `torchaudio.functional.apply_codec` | Restored |
-| `torchaudio.kaldi_io` | Restored; needs `pip install kaldi_io` (or `torchaudio-compat[kaldi]`), as in 2.8 |
-| `io.play_audio` | Not supported (raises) |
-| `torchaudio.prototype` | Not planned |
+| Audio files | `info`, `AudioMetaData`, `load`, `save` |
+| Backends | `list_audio_backends`, `get_audio_backend`, `set_audio_backend` |
+| Legacy modules | `backend.common`, `backend.soundfile_backend`, `backend.sox_io_backend`, `backend.no_backend` |
+| Audio and video | `io.StreamReader`, `io.StreamWriter`, `io.CodecConfig`, `io.AudioEffector` |
+| SoX effects | `sox_effects.apply_effects_tensor`, `apply_effects_file`, `effect_names`, `init_sox_effects`, `shutdown_sox_effects` |
+| Codec simulation | `functional.apply_codec` |
+| Utilities | `utils.download_asset`, `kaldi_io` (optional) |
 
-Formats: WAV (all PCM, float, mu-law and A-law), FLAC, Ogg Vorbis, Opus, MP3,
-AIFF, SPHERE and the rest of libsndfile, plus AAC/M4A and the other formats FFmpeg
-reads, through PyAV. File paths and file-like objects both work.
+### Formats and sample types
 
-### sox effects
+`load()` and `save()` accept paths and file-like objects. When writing to a
+file-like object, specify `format=`, for example `format="wav"`. Available
+formats depend on the backend and codec. Common formats include WAV, FLAC,
+MP3, Ogg Vorbis, Opus, AIFF, SPHERE and AAC/M4A.
 
-`allpass`, `band`, `bandpass`, `bandreject`, `bass`, `bend`, `biquad`,
-`channels`, `chorus`, `compand`, `contrast`, `dcshift`, `deemph`, `delay`,
-`dither`, `divide`, `downsample`, `earwax`, `echo`, `echos`, `equalizer`,
-`fade`, `fir`, `firfit`, `flanger`, `gain`, `highpass`, `hilbert`, `loudness`,
-`lowpass`, `mcompand`, `norm`, `oops`, `overdrive`, `pad`, `phaser`, `pitch`,
-`rate`, `remix`, `repeat`, `reverb`, `reverse`, `riaa`, `silence`, `sinc`,
-`speed`, `stat`, `stats`, `stretch`, `swap`, `synth`, `tempo`, `treble`,
-`tremolo`, `trim`, `upsample`, `vad`, `vol`.
+Use `normalize=False` to preserve integer samples. The default behavior
+follows TorchAudio 2.8's FFmpeg backend.
 
-That is every effect torchaudio 2.8's `apply_effects_tensor` could run.
+| Input encoding | Tensor dtype |
+| --- | --- |
+| Unsigned 8-bit PCM | `torch.uint8` |
+| 16-bit PCM, μ-law or A-law | `torch.int16` |
+| 24-bit PCM | `torch.int32` with samples shifted left by 8 bits |
+| 32-bit integer PCM | `torch.int32` |
 
-They take the same arguments as the sox command line. `reverb`, `silence`,
-`compand`, `chorus`, `echo`, `echos`, `tremolo`, `sinc`, `loudness`, `earwax`,
-`stretch`, `biquad`, `fir`, `firfit`, `hilbert`, `divide`, `oops`,
-`mcompand`, `synth` and the simple ones follow sox's own algorithms and match torchaudio
-2.8 to about six decimal places, quirks included (for example, sox's
-`chorus -s` delays by only 0 to `depth` milliseconds, `echos` feeds each delay
-line twice the input of the one before, and `sinc 300-3k` inverts the signal,
-as sox's band-pass does). Gain, filters, `vad`, `phaser` and `flanger` match to
-four decimal places or better. `rate` and `speed` use torchaudio's resampler
-and match to about 0.1%; `tempo` and `pitch` use a WSOLA like sox's and match
-within a few percent. `sinc` supports linear phase only, so `-M`, `-I` and `-p`
-raise `NotImplementedError`.
+WAV output defaults to 16-bit PCM regardless of the input tensor's dtype.
+Use `encoding` and `bits_per_sample` to select a different representation.
 
-`stat` and `stats` print the same report to stderr as sox did (`stat -freq` is
-not supported). `bend` matches 2.8 to about six decimal places for upward bends;
-in downward bends single samples can be off by up to about 1% of full scale,
-because its phase vocoder amplifies FFT rounding differences. `synth` makes the same
-tones and sweeps as sox; its noise types (`whitenoise`, `tpdfnoise`,
-`pinknoise`, `brownnoise`) have the same level and spectrum but different random
-numbers, and `pluck` and `-j` raise `NotImplementedError` (`pluck` also failed
-in 2.8). Effects 2.8 listed but could not run, `ladspa` (no plugins were
-bundled), `noisered` and `noiseprof`, raise `NotImplementedError` naming the
-effect, and `effect_names()` lists only the supported ones.
+## SoX effects
 
-### torchaudio.io
+Pass each effect and its arguments as a list of strings. This example
+resamples `speech.wav` to 16 kHz and reduces the gain by 6 dB.
 
-`StreamReader`, `StreamWriter`, `CodecConfig` and `AudioEffector` keep
-torchaudio 2.8's methods and arguments and run on PyAV, which bundles FFmpeg.
-`filter_desc` and `effect` take FFmpeg filter chains as before, such as
-`"aresample=8000,atempo=0.8"`; only linear chains work (no `;` or `[labels]`).
-Video comes back as `[frames, channels, height, width]` uint8 tensors in
-`rgb24`, `bgr24`, `gray`, `yuv444p` or `yuv420p` (planes at full size, as in
-2.8). Decoding and encoding run on the CPU, so `hw_accel` is ignored with a
-warning, and `decoder=` can only name FFmpeg's default decoder.
+```python
+import torchaudio
 
-`AudioEffector` with `format="mp3"` or `"ogg"` encodes through libsndfile,
-because PyAV leaves the MP3 encoder delay out of the file header and only has
-a stereo-only Vorbis encoder. `CodecConfig`'s bit rate then maps to
-libsndfile's quality level, roughly.
+waveform, sample_rate = torchaudio.sox_effects.apply_effects_file(
+    "speech.wav", [["rate", "16000"], ["gain", "-6"]]
+)
+torchaudio.save("speech-16k.wav", waveform, sample_rate)
+```
 
-## Matching torchaudio 2.8
+Use `apply_effects_tensor()` for audio already in memory.
+`torchaudio.sox_effects.effect_names()` lists the available effects.
 
-The tests compare every result with output recorded from torchaudio 2.8.0 on
-13 files in 13 formats, a small video and 32 more effect chains
-(`tests/golden/ta28.json`, `ta28_io.json` and `ta28_effects.json`, made by the
-`scripts/record_golden*.py` scripts). Where 2.8's backends disagreed, this package
-follows 2.8's default (FFmpeg) backend, which is what code without
-`backend=` got:
+| Category | Effects |
+| --- | --- |
+| Gain and dynamics | `compand`, `contrast`, `dcshift`, `dither`, `gain`, `loudness`, `mcompand`, `norm`, `overdrive`, `vol` |
+| Filters | `allpass`, `band`, `bandpass`, `bandreject`, `bass`, `biquad`, `deemph`, `equalizer`, `fir`, `firfit`, `highpass`, `hilbert`, `lowpass`, `riaa`, `sinc`, `treble` |
+| Channels | `channels`, `divide`, `earwax`, `oops`, `remix`, `swap` |
+| Time, pitch and sample rate | `bend`, `downsample`, `pitch`, `rate`, `speed`, `stretch`, `tempo`, `upsample` |
+| Delay and modulation | `chorus`, `delay`, `echo`, `echos`, `flanger`, `phaser`, `reverb`, `tremolo` |
+| Editing | `fade`, `pad`, `repeat`, `reverse`, `silence`, `trim`, `vad` |
+| Analysis and synthesis | `stat`, `stats`, `synth` |
 
-- `load(normalize=False)` returns int16 for 16-bit, mu-law and A-law, int32 for
-  24-bit (shifted left 8 bits) and 32-bit, and uint8 for unsigned 8-bit,
-  for FLAC as well as WAV.
-- `save()` writes 16-bit PCM WAV by default, whatever the tensor's dtype.
-- `info()` reports MP3 files as `"MP3"`.
+## Configuration
 
-Known differences:
+Set environment variables before starting Python.
 
-- AAC: 2.8's `info()` reported the number of AAC packets as `num_frames`, and
-  `load()` kept the encoder's end padding. Here `num_frames` is the sample
-  count, and loads are a few hundred samples shorter; the samples themselves
-  match.
-- Video scaling and pixel-format changes go through a newer swscale than 2.8's
-  FFmpeg 6.1, so a few pixel values move by a step or two.
-- `StreamReader` buffers: when old frames are dropped (`buffer_chunk_size`),
-  2.8 kept reporting `pts` as if nothing was dropped; here `pts` is the real
-  time of the chunk.
-- `StreamWriter` MP3 files can decode with 529 extra samples of encoder delay at
-  the start, because newer PyAV does not write LAME's delay into the header.
-- Video pixel values can differ by a step or two between Linux, macOS and
-  Windows, as they did in 2.8, because swscale rounds differently per platform.
-- `apply_codec` went through sox in 2.8; here it goes through libsndfile, so
-  mu-law rounds slightly differently and MP3 output keeps the input length
-  (sox kept LAME's 1105-sample delay at the start). `compression` works as in
-  sox (MP3 bit rate in kbps, or `-0` to `-9` for variable bit rate; Vorbis
-  quality 0 to 10) and loses about as much of the signal as 2.8 did, within
-  1 dB; Vorbis quality below 0 is treated as 0.
-- `backend="sox"` is served by soundfile or PyAV, with a warning.
-- `load`'s `buffer_size` and `save`'s `compression` are accepted and ignored.
-
-## Tested with
-
-These projects run unchanged on torchaudio 2.11 with this package, with the same
-results as on torchaudio 2.8 wherever their code worked there:
-
-- pyannote.audio 3.3 and SpeechBrain 1.0 (`tests/test_downstream.py`, in CI)
-- lhotse 2.0, descript-audiotools 0.7, silero-vad 6.3 (audio I/O), open-unmix
-  1.3, vocos 0.1, encodec 0.1 and torch-audiomentations 0.12
-  (`scripts/check_downstream.py`, run by hand)
-
-Without this package, 3 of the 32 checks in `scripts/check_downstream.py` pass
-on torchaudio 2.11.
-
-## Settings
-
-| Setting | Default | What it does |
+| Variable | Default | Behavior |
 | --- | --- | --- |
-| `TORCHAUDIO_COMPAT_AUTO` | on | Set to `0` to turn off the startup hook. |
-| `TORCHAUDIO_COMPAT_PREFER_TORCHCODEC` (or `torchaudio_compat.config.prefer_torchcodec`) | off | Off: `load()` decodes with soundfile, then PyAV, and uses torchcodec only for files neither reads, so results are the same on every machine. On: tries torchcodec first, as torchaudio 2.9+ does (calls with `normalize=False` still skip it). |
+| `TORCHAUDIO_COMPAT_AUTO` | `1` | Set to `0` to disable automatic activation. |
+| `TORCHAUDIO_COMPAT_PREFER_TORCHCODEC` | `0` | Set to `1` to try TorchCodec first for compatible loads. |
 
-## Development
+By default, `load()` tries SoundFile, then PyAV, then TorchCodec if available.
+Calls with `normalize=False` skip TorchCodec. To change the preference at
+runtime, set `torchaudio_compat.config.prefer_torchcodec = True`.
+
+With automatic activation disabled, you can enable the compatibility layer
+explicitly in your application.
+
+```python
+import torchaudio_compat
+
+torchaudio_compat.install()
+```
+
+## Limitations
+
+### Audio backends and codecs
+
+- Select a backend per call with `backend="soundfile"` or `backend="ffmpeg"`
+  (PyAV). The deprecated global getter and setter have no effect. Requests
+  for `"sox"` or `"sox_io"` issue a warning and use the available backends.
+- `info()`, `load()` and `save()` ignore `buffer_size`. The `compression`
+  argument to `save()` issues a warning and has no effect.
+- For AAC, `info()` reports samples instead of packets. Decoded audio may be
+  a few hundred samples shorter because of differences in encoder padding.
+- `functional.apply_codec()` uses libsndfile. MP3 output retains the input
+  length, and μ-law rounding can differ from SoX. MP3 compression accepts a
+  bit rate in kbps or a VBR quality from `-0` to `-9`. Vorbis quality ranges
+  from 0 to 10, with negative values treated as 0.
+
+### Streaming and video
+
+- PyAV runs on the CPU. `hw_accel` issues a warning, and `decoder` supports
+  only the default FFmpeg decoder. Filter expressions support linear chains
+  such as `"aresample=8000,atempo=0.8"`. Labels and branching are unsupported.
+- Video chunks are `uint8` tensors shaped `[frames, channels, height, width]`.
+  Supported pixel formats are `rgb24`, `bgr24`, `gray`, `yuv444p` and `yuv420p`.
+  Scaling and conversion may differ by one or two pixel values across platforms.
+- When `StreamReader` drops buffered frames, `pts` reflects the actual chunk
+  timestamp. `StreamWriter` MP3 output may include 529 extra leading samples.
+- `AudioEffector` uses libsndfile for MP3 and Ogg. The requested bit rate
+  maps approximately to a quality level.
+- `torchaudio.io.play_audio` and `torchaudio.prototype` are unsupported.
+
+### Effect differences
+
+- `rate` and `speed` use TorchAudio's resampler. `tempo`, `pitch` and downward
+  `bend` can produce larger sample differences than filters or gain changes.
+- `sinc` supports linear phase only. Options `-M`, `-I` and `-p` raise
+  `NotImplementedError`. `stat` and `stats` write to stderr. `stat -freq`
+  is unsupported.
+- `synth` generates different random noise samples. `synth pluck`, `synth -j`,
+  `ladspa`, `noisered` and `noiseprof` raise `NotImplementedError`.
+
+## Testing
+
+The [CI workflow](https://github.com/SebastianAbeSantoso/torchaudio-compat/actions/workflows/test.yml) covers Python 3.10–3.14
+on Linux, macOS and Windows. It checks the installed wheel, the startup hook,
+TorchAudio 2.8 and 2.9, and environments with and without TorchCodec.
+
+[Reference outputs](https://github.com/SebastianAbeSantoso/torchaudio-compat/tree/main/tests/golden) recorded with TorchAudio
+2.8.0 cover audio files, video, effect chains and SoX reports.
+
+| Integration checks | Projects |
+| --- | --- |
+| [CI](https://github.com/SebastianAbeSantoso/torchaudio-compat/blob/main/tests/test_downstream.py) | pyannote.audio 3.3, SpeechBrain 1.0 |
+| [Manual checks](https://github.com/SebastianAbeSantoso/torchaudio-compat/blob/main/scripts/check_downstream.py) | Lhotse 2.0, descript-audiotools 0.7, Silero VAD 6.3 (audio I/O), Open-Unmix 1.3, Vocos 0.1, EnCodec 0.1, torch-audiomentations 0.12 |
+
+From the repository root, run the test suite in a fresh environment.
 
 ```bash
-pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-pip install ".[test]"   # a regular install, so the startup hook is in place
-pytest -q tests
+python -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+python -m pip install ".[test]" ruff
+python -m pytest -q tests
 ruff check .
 ```
 
-The scripts in `tests/scripts` import only `torchaudio`, so they also check the
-startup hook. Reinstall after changing the code.
-
-To re-record the golden file, use an environment with torchaudio 2.8.0,
-libsox and FFmpeg:
-
-```bash
-python scripts/record_golden.py tests/data tests/golden/ta28.json
-```
+Use a regular install to test the startup hook. Reinstall after editing the source.
 
 ## License
 
-BSD 2-Clause. Parts are adapted from torchaudio 2.8.0, also BSD 2-Clause; see
-[NOTICE](NOTICE).
+`torchaudio-compat` uses the [BSD 2-Clause License](https://github.com/SebastianAbeSantoso/torchaudio-compat/blob/main/LICENSE),
+the same license as TorchAudio 2.8.0.
+
+The [NOTICE](https://github.com/SebastianAbeSantoso/torchaudio-compat/blob/main/NOTICE) file retains the original TorchAudio
+copyright notice, license terms and disclaimer for the adapted `AudioMetaData`,
+SoundFile backend and `download_asset` code.
