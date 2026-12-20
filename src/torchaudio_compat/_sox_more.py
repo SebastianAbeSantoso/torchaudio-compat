@@ -649,3 +649,256 @@ def _chorus(x, sr, args):
 
 
 EFFECTS["chorus"] = _chorus
+
+
+# ---------------------------------------------------------------------------
+# earwax (sox earwax.c): a 64-tap FIR over interleaved 44.1 kHz stereo
+
+
+_EARWAX_TAPS = np.array([
+    4, -6, 4, -11, -1, -5, 3, 3, -2, 5, -5, 0, 9, 1, 6, 3, -4, -1, -5, -3, -2, -5, -7, 1, 6, -7,
+    30, -29, 12, -3, -11, 4, -3, 7, -20, 23, 2, 0, 1, -6, -14, -5, 15, -18, 6, 7, 15, -10,
+    -14, 22, -7, -2, -4, 9, 6, -12, 6, -6, 0, -11, 0, -5, 4, 0], dtype=np.float64)
+
+
+def _earwax(x, sr, args):
+  if x.shape[0] != 2 or int(sr) != 44100:
+    raise ValueError("earwax only works on 44.1kHz stereo audio")
+  data = x.detach().cpu().to(torch.float64).numpy()
+  s = data.T.reshape(-1)  # interleaved L, R, L, R ...
+  # sox divides each 32-bit sample by 64 before the taps (integers, truncating).
+  scaled = np.trunc(s * 2 ** 31 / 64) / 2 ** 31
+  y = np.convolve(scaled, _EARWAX_TAPS)[:s.shape[0]]
+  out = np.clip(y, -1.0, 1.0).reshape(-1, 2).T
+  return torch.from_numpy(np.ascontiguousarray(out)).to(x.dtype), sr
+
+
+# ---------------------------------------------------------------------------
+# stretch (sox stretch.c): overlap-add with linear fades
+
+
+def _stretch_channel(sig, sr, factor, window_ms, shift, fading):
+  size = int(sr * 0.001 * window_ms)
+  if factor < 1.0:
+    ishift = int(shift * size)
+    oshift = int(factor * ishift)
+  else:
+    oshift = int(shift * size)
+    ishift = int(oshift / factor)
+  fsize = int(fading * size)
+  fbuf = np.zeros(max(fsize, 0))
+  if fsize > 1:
+    slope = 1.0 / (fsize - 1)
+    fbuf[0] = 1.0
+    fbuf[1:fsize - 1] = slope * (fsize - np.arange(1, fsize - 1) - 1)
+    fbuf[fsize - 1] = 0.0
+  elif fsize == 1:
+    fbuf[0] = 1.0
+  weights = np.ones(size)
+  if fsize:
+    weights[:fsize] = fbuf[::-1]
+    weights[size - fsize:] = fbuf
+  ibuf = np.zeros(size)
+  obuf = np.zeros(size)
+  index = size // 2  # start mid-window, as sox does, so the start is not faded
+  oindex = index  # and skip the half window of silence that this adds
+  out = []
+  pos = 0
+  n = sig.shape[0]
+  while True:
+    take = min(n - pos, size - index)
+    ibuf[index:index + take] = sig[pos:pos + take]
+    pos += take
+    index += take
+    if index < size:
+      break  # input ran out mid-window: drain
+    obuf += weights * ibuf
+    ibuf[:size - ishift] = ibuf[ishift:].copy()
+    index -= ishift
+    out.append(obuf[oindex:oshift].copy())
+    oindex = max(oindex - oshift, 0)
+    obuf[:size - oshift] = obuf[oshift:].copy()
+    obuf[size - oshift:] = 0.0
+  ibuf[index:] = 0.0
+  obuf += weights * ibuf
+  out.append(obuf[oindex:index].copy())
+  return np.concatenate(out) if out else np.zeros(0)
+
+
+def _stretch(x, sr, args):
+  factor = _num(args[0])
+  window = _num(args[1]) if len(args) > 1 else 20.0
+  # args[2] is the fade shape; sox only has "lin".
+  shift = _num(args[3]) if len(args) > 3 else (1.0 if factor <= 1.0 else 0.8)
+  fading = _num(args[4]) if len(args) > 4 else min(1.0 - shift, 0.5)
+  fading = max(fading, 0.0)
+  data = x.detach().cpu().to(torch.float64).numpy()
+  chans = [_stretch_channel(c, sr, factor, window, shift, fading) for c in data]
+  out = np.clip(np.stack(chans), -1.0, 1.0)
+  return torch.from_numpy(out).to(x.dtype), sr
+
+
+EFFECTS["earwax"] = _earwax
+EFFECTS["stretch"] = _stretch
+
+
+# ---------------------------------------------------------------------------
+# sinc (sox sinc.c): Kaiser-windowed sinc low-pass, high-pass, band-pass and
+# band-reject FIR filters, linear phase.
+#
+# The Kaiser beta table below gives sox's beta for a stop-band attenuation of 60 dB
+# or more, one cubic in the attenuation per octave of transition width. Rows 0 to 2
+# are sox's published coefficients; the rest were measured from torchaudio 2.8's
+# libsox output, to which they agree within the 32-bit sample precision.
+
+_KAISER_ROWS = (
+    (-6.784957e-10, 1.02856e-05, 0.1087556, -0.8978356804),
+    (-6.897885e-10, 1.027433e-05, 0.10876, -0.8974658847),
+    (-1.000683e-09, 1.030092e-05, 0.1087677, -0.89778056),
+    (-3.654474e-10, 1.040631e-05, 0.1087085, -0.891776933),
+    (8.106988e-09, 6.983091e-06, 0.1091387, -0.9022060242),
+    (9.519571e-09, 7.272678e-06, 0.1090068, -0.8890756924),
+    (-5.636521206e-09, 1.342568601e-05, 0.108399466, -0.8565308378),
+    (-9.965634719e-08, 5.073528108e-05, 0.1040966579, -0.6822738528),
+    (1.604782812e-07, -5.856366133e-05, 0.1185997096, -1.248240395),
+    (-1.512188271e-07, 6.363853133e-05, 0.1064617063, -0.8076298027),
+)
+
+
+def _kaiser_beta(att, tr_bw):
+  if att >= 60:
+    realm = math.log(tr_bw / 0.0005) / math.log(2.0)
+    last = len(_KAISER_ROWS) - 1
+    c0 = _KAISER_ROWS[min(max(int(realm), 0), last)]
+    c1 = _KAISER_ROWS[min(max(int(realm) + 1, 0), last)]
+    b0 = ((c0[0] * att + c0[1]) * att + c0[2]) * att + c0[3]
+    b1 = ((c1[0] * att + c1[1]) * att + c1[2]) * att + c1[3]
+    return b0 + (b1 - b0) * (realm - int(realm))
+  if att > 50:
+    return 0.1102 * (att - 8.7)
+  if att > 20.96:
+    return 0.58417 * (att - 20.96) ** 0.4 + 0.07886 * (att - 20.96)
+  return 0.0
+
+
+def _make_lpf(num_taps, fc, beta):
+  """Kaiser-windowed sinc; ``fc`` is the cut-off as a fraction of the Nyquist rate."""
+  m = num_taps - 1
+  z = np.arange(num_taps) - 0.5 * m
+  x = z * math.pi
+  safe = np.where(x == 0, 1.0, x)
+  h = np.where(x == 0, fc, np.sin(fc * x) / safe)
+  y = z / (0.5 * m) if m else np.zeros(1)
+  return h * np.i0(beta * np.sqrt(np.maximum(1.0 - y * y, 0.0))) / np.i0(beta)
+
+
+def _sinc_lpf(nyquist, fc, tbw, num_taps, att, beta):
+  fc /= nyquist
+  if fc <= 0 or fc >= 1:
+    return None, beta
+  tr_bw = (tbw / nyquist if tbw else 0.05) * 0.5
+  if beta < 0:
+    beta = _kaiser_beta(att, tr_bw * 0.5 / fc)
+  if not num_taps:
+    if att < 60:
+      a = (att - 7.95) / (2.285 * math.pi * 2)
+    else:
+      a = ((0.0007528358 - 1.577737e-05 * beta) * beta + 0.6248022) * beta + 0.06186902
+    num_taps = min(max(int(math.ceil(a / tr_bw + 1)), 11), 32767)
+  return _make_lpf(int(num_taps) | 1, fc, beta), beta
+
+
+def _invert(h):
+  h = -h
+  h[h.shape[0] // 2] += 1.0
+  return h
+
+
+def _fir_same(data, h):
+  """Filter each row of ``data`` with the linear-phase FIR ``h``; output keeps the length."""
+  n = data.shape[-1]
+  k = h.shape[0] // 2
+  size = 1 << int(math.ceil(math.log2(max(n + h.shape[0] - 1, 1))))
+  spec = np.fft.rfft(data, size, axis=-1) * np.fft.rfft(h, size)
+  return np.fft.irfft(spec, size, axis=-1)[..., k:k + n]
+
+
+def _sinc_options(args, i, state, which):
+  while i < len(args):
+    opt = str(args[i])
+    if opt in ("-M", "-I", "-L"):
+      state["phase"] = {"-M": 0, "-I": 25, "-L": 50}[opt]
+      i += 1
+    elif opt in ("-a", "-b", "-p", "-n", "-t") and i + 1 < len(args):
+      value = args[i + 1]
+      if opt == "-a":
+        state["att"] = _num(value)
+      elif opt == "-b":
+        state["beta"] = _num(value)
+      elif opt == "-p":
+        state["phase"] = _num(value)
+      elif opt == "-n":
+        state["taps" + which] = int(_num(value))
+      else:
+        state["tbw" + which] = _freq_value(value)
+      i += 2
+    else:
+      break
+  return i
+
+
+def _freq_value(text):
+  text = str(text).strip().lower()
+  if text.endswith("k"):
+    return _num(text[:-1]) * 1000
+  return _num(text)
+
+
+def _sinc(x, sr, args):
+  args = [str(a) for a in args]
+  state = {"att": 120.0, "beta": -1.0, "phase": 50.0, "tbw1": 0.0, "taps1": 0}
+  i = _sinc_options(args, 0, state, "1")
+  state["tbw0"], state["taps0"] = state["tbw1"], state["taps1"]
+  if i >= len(args):
+    raise ValueError("sinc needs a frequency, like 3k, -3k or 300-3k")
+  spec = args[i]
+  i += 1
+  if spec.startswith("-"):
+    fc0, fc1 = 0.0, _freq_value(spec[1:])
+  elif "-" in spec:
+    lo, hi = spec.split("-", 1)
+    fc0, fc1 = _freq_value(lo), _freq_value(hi)
+  else:
+    fc0, fc1 = _freq_value(spec), 0.0
+  i = _sinc_options(args, i, state, "1")
+  if i != len(args):
+    raise ValueError(f"sinc does not understand {args[i:]}")
+  if state["phase"] != 50:
+    raise NotImplementedError(
+        "sinc's minimum and intermediate phase options (-M, -I, -p) are not "
+        "supported by torchaudio-compat; only the default linear phase is")
+  nyquist = sr * 0.5
+  if fc0 >= nyquist or fc1 >= nyquist:
+    raise ValueError("sinc filter frequency must be less than sample-rate / 2")
+  att = state["att"] if state["att"] else 120.0
+  h0, beta = _sinc_lpf(nyquist, fc0, state["tbw0"], state["taps0"], att, state["beta"])
+  h1, beta = _sinc_lpf(nyquist, fc1, state["tbw1"], state["taps1"], att, beta)
+  if h0 is not None:
+    h0 = _invert(h0)
+  if h0 is None and h1 is None:
+    return x, sr
+  if h0 is None or h1 is None:
+    h = h0 if h1 is None else h1
+  else:
+    longer, shorter = (h1, h0) if h1.shape[0] > h0.shape[0] else (h0, h1)
+    h = longer.copy()
+    off = (h.shape[0] - shorter.shape[0]) // 2
+    h[off:off + shorter.shape[0]] += shorter
+    if fc0 < fc1:
+      h = _invert(h)  # sox's band-pass, as sox builds it
+  data = x.detach().cpu().to(torch.float64).numpy()
+  out = np.clip(_fir_same(data, h), -1.0, 1.0)
+  return torch.from_numpy(np.ascontiguousarray(out)).to(x.dtype), sr
+
+
+EFFECTS["sinc"] = _sinc
