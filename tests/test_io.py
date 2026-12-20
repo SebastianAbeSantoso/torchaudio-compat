@@ -9,6 +9,7 @@ outside this package; each such case says why.
 """
 import io
 import os
+import sys
 import tempfile
 
 import pytest
@@ -34,6 +35,12 @@ def P(name):
 
 
 V = P("video_64x48_10fps.mp4")
+
+# YUV to RGB conversion and scaling use FFmpeg's swscale, whose SIMD code rounds
+# differently on arm64 (macOS runners) and Windows builds: pixels move by a step
+# or two there, so video sums are only checked loosely off Linux.
+LINUX = sys.platform.startswith("linux")
+VIDEO = {"rel": 1e-5, "head": 2e-5} if LINUX else {"rel": 1e-2, "head": 0.1}
 
 
 def chunks_of(r):
@@ -162,10 +169,11 @@ def test_aac(gold):
   r = reader(P("aac_stereo_44k.m4a"), lambda r: r.add_basic_audio_stream(10000))
   got = {"src": src_info(r), "chunks": chunks_of(r)}
   want = gold["reader"]["a8_aac"]
-  # Newer FFmpeg drops the AAC encoder's end padding, so the last chunk is shorter.
+  # FFmpeg 7 and later drop the AAC encoder's end padding, so the last chunk is
+  # shorter with newer PyAV wheels.
   match(got["src"], want["src"])
   match(got["chunks"][:-1], want["chunks"][:-1])
-  assert got["chunks"][-1][0]["shape"] == [7174, 2]
+  assert got["chunks"][-1][0]["shape"] in ([7174, 2], [7584, 2])
 
 
 def test_buffer_api(gold):
@@ -191,7 +199,8 @@ def test_video_rgb(gold):
   r = reader(V, lambda r: r.add_basic_video_stream(5))
   match({"src": src_info(r), "out": vars(r.get_out_stream_info(0)), "chunks": chunks_of(r)},
         gold["reader"]["v1_rgb"])
-  match(cat_all(reader(V, lambda r: r.add_basic_video_stream(5)), 1), gold["reader"]["v1_rgb_data"])
+  match(cat_all(reader(V, lambda r: r.add_basic_video_stream(5)), 1), gold["reader"]["v1_rgb_data"],
+        **VIDEO)
 
 
 @pytest.mark.parametrize("key,setup,rel", [
@@ -206,10 +215,13 @@ def test_video_rgb(gold):
 def test_video_formats(gold, key, setup, rel):
   r = reader(V, setup)
   want = gold["reader"][key]
+  tol = {"rel": max(rel, VIDEO["rel"]), "head": VIDEO["head"]}
+  if key == "v3_native":
+    tol = {"rel": rel}  # converted here, not by swscale
   if isinstance(want, dict):
-    match({"out": vars(r.get_out_stream_info(0)), "data": cat_all(r, 1)}, want, rel=rel)
+    match({"out": vars(r.get_out_stream_info(0)), "data": cat_all(r, 1)}, want, **tol)
   else:
-    match(cat_all(r, 1), want, rel=rel)
+    match(cat_all(r, 1), want, **tol)
 
 
 def test_audio_and_video_together(gold):
@@ -318,10 +330,10 @@ def test_writer_mp3(gold):
     with s.open():
       s.write_audio_chunk(0, WAVE)
   got, want = write("mp3", fn), gold["writer"]["w6_mp3"]
-  # PyAV does not pass LAME's encoder delay on to the MP3 header, so decoders
-  # keep 529 samples of it at the start.
+  # With newer PyAV, the MP3 header lacks LAME's encoder delay, so decoders keep
+  # 529 samples of it at the start.
   assert got["sr"] == want["sr"] and got["ch"] == want["ch"] and got["format"] == want["format"]
-  assert got["back"]["shape"] == [16529, 2]
+  assert got["back"]["shape"] in ([16000, 2], [16529, 2])
   assert got["back"]["abssum"] == pytest.approx(want["back"]["abssum"], rel=1e-3)
 
 
@@ -344,11 +356,12 @@ def test_writer_video(gold):
     title = r.get_metadata().get("title")
     r.add_basic_video_stream(-1)
     got = {"src": info, "meta_title": title, "back": cat_all(r, 1)}
+    del r  # Windows cannot delete a file that is still open
   want = gold["writer"]["w8_video"]
   # Newer x264 and AAC encoders give slightly different bit rates and pixels.
   for s in got["src"] + want["src"]:
     s.pop("num_frames", None)
-  match(got, want, rel=1e-3, head=1)
+  match(got, want, rel=1e-3 if LINUX else 2e-2, head=1)
 
 
 @pytest.mark.parametrize("key,kwargs,apply_kwargs,rel", [

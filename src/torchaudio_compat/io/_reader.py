@@ -139,6 +139,18 @@ def _fps_of(desc):
   return None
 
 
+def _bits_per_sample(stream):
+  cctx = stream.codec_context
+  bits = getattr(cctx, "bits_per_raw_sample", None)
+  if bits is None and stream.type == "video" and cctx.format is not None:
+    # Older PyAV has no bits_per_raw_sample; FFmpeg sets it from the pixel format.
+    try:
+      bits = cctx.format.components[0].bits
+    except Exception:  # noqa: BLE001
+      bits = 0
+  return int(bits or 0)
+
+
 class _Output:
   """One output stream: a filter chain and a buffer of decoded frames."""
 
@@ -290,6 +302,14 @@ class StreamReader:
     self._default_audio_stream = self._best("audio")
     self._default_video_stream = self._best("video")
 
+  def __del__(self):
+    container = getattr(self, "_container", None)
+    if container is not None:
+      try:
+        container.close()
+      except Exception:  # noqa: BLE001
+        pass
+
   def _best(self, kind):
     try:
       stream = self._container.streams.best(kind)
@@ -337,7 +357,7 @@ class StreamReader:
           format=cctx.format.name if cctx.format is not None else None,
           bit_rate=cctx.bit_rate or 0,
           num_frames=stream.frames,
-          bits_per_sample=getattr(cctx, "bits_per_raw_sample", 0) or 0)
+          bits_per_sample=_bits_per_sample(stream))
     if stream.type == "audio":
       return SourceAudioStream(sample_rate=float(cctx.sample_rate),
                                num_channels=len(cctx.layout.channels), **common)
@@ -389,7 +409,19 @@ class StreamReader:
                 "time_base": stream.time_base,
                 "frame_rate": stream.average_rate or stream.guessed_rate}
     chain = _filters.FilterChain(out.desc, out.kind, params)
-    got = chain.push(frame) + chain.push(None)
+    # Push a few frames a frame apart: some filters (fps) emit nothing for one frame.
+    if out.kind == "audio":
+      step = int(round(1024 / (cctx.sample_rate * stream.time_base))) or 1
+    else:
+      rate = stream.average_rate or stream.guessed_rate or 25
+      step = int(round(1 / (rate * stream.time_base))) or 1
+    got = []
+    for k in range(4):
+      frame.pts = k * step
+      got += chain.push(frame)
+      if got:
+        break
+    got += chain.push(None)
     if not got:
       raise RuntimeError("Could not determine the output stream format.")
     return got[0]

@@ -127,8 +127,10 @@ Known differences:
 - `StreamReader` buffers: when old frames are dropped (`buffer_chunk_size`),
   2.8 kept reporting `pts` as if nothing was dropped; here `pts` is the real
   time of the chunk.
-- `StreamWriter` MP3 files decode with 529 extra samples of encoder delay at the
-  start, because PyAV does not write LAME's delay into the header.
+- `StreamWriter` MP3 files can decode with 529 extra samples of encoder delay at
+  the start, because newer PyAV does not write LAME's delay into the header.
+- Video pixel values can differ by a step or two between Linux, macOS and
+  Windows, as they did in 2.8, because swscale rounds differently per platform.
 - `apply_codec` went through sox in 2.8; here it goes through libsndfile, so
   mu-law rounds slightly differently and MP3 output keeps the input length
   (sox added LAME's padding).

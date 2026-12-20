@@ -141,9 +141,18 @@ def save(uri, src, sample_rate, channels_first=True, fmt=None, encoding=None,
   num_channels = data.shape[0]
   layout = {1: "mono", 2: "stereo"}.get(num_channels, f"{num_channels}c")
   if muxer in ("wav", "amb"):
-    from ._soundfile import _subtype_for_wav
+    from ._soundfile import _FLOAT_TO_INT, _float_to_int, _subtype_for_wav
     muxer = "wav"
-    codec = _WAV_SUBTYPE_TO_CODEC[_subtype_for_wav(data.dtype, encoding, bits_per_sample)]
+    subtype = _subtype_for_wav(data.dtype, encoding, bits_per_sample)
+    codec = _WAV_SUBTYPE_TO_CODEC[subtype]
+    # Convert floats here, so rounding is the same on every platform rather than
+    # left to FFmpeg's resampler (whose SIMD code rounds differently on arm64).
+    target = "PCM_16" if subtype in ("ULAW", "ALAW") else subtype
+    if data.is_floating_point() and target in _FLOAT_TO_INT:
+      data = _float_to_int(data, target)
+      if target == "PCM_U8":
+        data = ((data.to(torch.int32) // 256) + 128).to(torch.uint8)
+      sample_fmt = _DTYPE_TO_FMT[data.dtype] + "p"
   else:
     codec = "libopus" if fmt == "opus" else _ENCODER.get(muxer)
   with av.open(uri, mode="w", format=muxer) as container:
