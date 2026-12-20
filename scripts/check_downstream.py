@@ -9,7 +9,6 @@ import io, os, sys, traceback, warnings, tempfile, pathlib
 warnings.simplefilter("ignore")
 import numpy as np, torch
 DATA = pathlib.Path(__file__).resolve().parent.parent / "tests" / "data"
-WAV = str(DATA / "speech_16k_mono_s16.wav") if (DATA / "speech_16k_mono_s16.wav").exists() else None
 TMP = pathlib.Path(tempfile.mkdtemp())
 results = []
 

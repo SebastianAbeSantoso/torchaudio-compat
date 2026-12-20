@@ -20,7 +20,7 @@ from . import config  # noqa: F401
 from ._io import get_audio_backend, info, list_audio_backends, load, save, set_audio_backend
 from ._meta import AudioMetaData
 
-__version__ = "0.4.0.dev0"
+__version__ = "0.4.0"
 
 __all__ = ["install", "installed", "AudioMetaData", "info", "load", "save",
            "list_audio_backends", "get_audio_backend", "set_audio_backend"]

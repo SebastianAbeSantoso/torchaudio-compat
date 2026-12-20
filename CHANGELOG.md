@@ -2,6 +2,9 @@
 
 ## 0.4.0 (unreleased)
 
+The first version meant for PyPI.
+
+
 - 4 more sox effects: `sinc` (low-pass, high-pass, band-pass and band-reject,
   with `-a`, `-b`, `-t` and `-n`), `loudness`, `earwax` and `stretch`. All four
   match torchaudio 2.8's sox output to the 32-bit sample precision.

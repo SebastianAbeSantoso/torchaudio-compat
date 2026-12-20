@@ -59,7 +59,7 @@ To turn the hook off, set `TORCHAUDIO_COMPAT_AUTO=0` and call
 | `torchaudio.info`, `torchaudio.AudioMetaData` | Restored |
 | `list_audio_backends`, `get_audio_backend`, `set_audio_backend` | Restored |
 | `torchaudio.backend.common`, `soundfile_backend`, `sox_io_backend`, `no_backend` | Restored, with 2.8's deprecation warnings |
-| `torchaudio.sox_effects.apply_effects_tensor`, `apply_effects_file`, `effect_names`, `init_sox_effects`, `shutdown_sox_effects` | Common effects (below) |
+| `torchaudio.sox_effects.apply_effects_tensor`, `apply_effects_file`, `effect_names`, `init_sox_effects`, `shutdown_sox_effects` | Every effect 2.8 could run (below) |
 | `torchaudio.utils.download_asset` | Restored |
 | `torchaudio.io.StreamReader` (audio and video), `StreamWriter`, `CodecConfig`, `AudioEffector` | Restored, on PyAV |
 | `torchaudio.functional.apply_codec` | Restored |
@@ -162,6 +162,19 @@ Known differences:
   1 dB; Vorbis quality below 0 is treated as 0.
 - `backend="sox"` is served by soundfile or PyAV, with a warning.
 - `load`'s `buffer_size` and `save`'s `compression` are accepted and ignored.
+
+## Tested with
+
+These projects run unchanged on torchaudio 2.11 with this package, with the same
+results as on torchaudio 2.8 wherever their code worked there:
+
+- pyannote.audio 3.3 and SpeechBrain 1.0 (`tests/test_downstream.py`, in CI)
+- lhotse 2.0, descript-audiotools 0.7, silero-vad 6.3 (audio I/O), open-unmix
+  1.3, vocos 0.1, encodec 0.1 and torch-audiomentations 0.12
+  (`scripts/check_downstream.py`, run by hand)
+
+Without this package, 3 of the 32 checks in `scripts/check_downstream.py` pass
+on torchaudio 2.11.
 
 ## Settings
 
