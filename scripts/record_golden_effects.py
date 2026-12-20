@@ -14,6 +14,7 @@ tone = lambda s: 0.5 * torch.sin(2 * torch.pi * 440 * torch.arange(int(s * sr)) 
 z = lambda s: torch.zeros(int(s * sr))
 gapped = torch.cat([z(0.3), tone(0.5), z(0.2), tone(0.3), z(0.4)]).unsqueeze(0)
 speech = mono.clone(); speech[:, :4000] *= 0.001
+ratio = torch.cat([mono + 0.5 * (mono.abs() > 0.3), 0.3 * mono, -0.2 * torch.roll(mono, 50, 1)])
 
 def summary(x):
     x64 = x.to(torch.float64)
@@ -59,11 +60,19 @@ CASES = {
     "sinc_stereo": ("stereo", [["sinc", "-1k", "-t", "200"]]),
     "stretch_slow": ("mono", [["stretch", "0.8", "30"]]),
     "noisered": ("mono", [["noisered"]]),
+    "biquad": ("stereo", [["biquad", "0.5", "0.3", "0.1", "1", "-0.2", "0.1"]]),
+    "fir": ("mono", [["fir", "0.1", "0.2", "0.3", "0.4"]]),
+    "fir_odd": ("stereo", [["fir", "0.25", "0.5", "0.25", "-0.1", "0.05"]]),
+    "hilbert": ("mono", [["hilbert"]]),
+    "hilbert_n": ("stereo", [["hilbert", "-n", "31"]]),
+    "divide": ("ratio", [["divide"]]),
+    "oops": ("stereo", [["oops"]]),
+    "oops_mono": ("mono", [["oops"]]),
     "highpass_q": ("mono", [["highpass", "500", "2q"]]),
     "band": ("mono", [["band", "1000", "200"]]),
     "tutorial_chain": ("mono", [["lowpass", "-1", "300"], ["speed", "0.8"], ["rate", "16000"], ["reverb", "-w"]]),
 }
-sig = {"mono": mono, "stereo": stereo, "gapped": gapped, "speech": speech}
+sig = {"mono": mono, "stereo": stereo, "gapped": gapped, "speech": speech, "ratio": ratio}
 res = {"version": torchaudio.__version__, "effects": {}}
 for k, (src, eff) in CASES.items():
     x, rate = (torch.nn.functional.pad(stereo, (0, 0)), 44100) if src == "stereo44" else (sig[src], sr)

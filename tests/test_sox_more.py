@@ -23,6 +23,8 @@ GOLD = json.loads((HERE / "golden" / "ta28_effects.json").read_text())["effects"
 # torchaudio 2.8 never offered noisered (or noiseprof) in apply_effects_tensor;
 # its error was a RuntimeError, and this package raises NotImplementedError, a subclass.
 UNSUPPORTED = {"noisered"}
+# Cases where 2.8 itself raised, and this package raises the same error type.
+ERRORS = {"oops_mono": "RuntimeError"}
 
 
 @pytest.fixture(scope="module")
@@ -38,7 +40,7 @@ def recorded(tmp_path_factory):
   return json.loads(out.read_text())["effects"]
 
 
-@pytest.mark.parametrize("key", sorted(k for k in GOLD if k not in UNSUPPORTED))
+@pytest.mark.parametrize("key", sorted(k for k in GOLD if k not in UNSUPPORTED | set(ERRORS)))
 def test_effect_matches_sox(recorded, key):
   want, got = GOLD[key], recorded[key]
   assert "error" not in got, got
@@ -62,11 +64,17 @@ def test_unsupported_effects_say_so(recorded, key):
   assert recorded[key]["error"] == "NotImplementedError"
 
 
+@pytest.mark.parametrize("key", sorted(ERRORS))
+def test_effect_errors_match_sox(recorded, key):
+  assert GOLD[key]["error"] == ERRORS[key]
+  assert recorded[key]["error"] == ERRORS[key]
+
+
 def test_effect_names_lists_new_effects():
   names = torchaudio.sox_effects.effect_names()
   for name in ("reverb", "silence", "vad", "echo", "echos", "compand", "chorus", "phaser",
                "flanger", "tremolo", "repeat", "delay", "swap", "band", "sinc", "loudness",
-               "earwax", "stretch"):
+               "earwax", "stretch", "biquad", "fir", "hilbert", "divide", "oops"):
     assert name in names
 
 

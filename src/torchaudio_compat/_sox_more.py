@@ -996,3 +996,114 @@ def _loudness(x, sr, args):
 
 
 EFFECTS["loudness"] = _loudness
+
+
+# ---------------------------------------------------------------------------
+# biquad, fir, hilbert (sox biquad.c, fir.c, hilbert.c)
+
+
+def _biquad(x, sr, args):
+  if len(args) != 6:
+    raise ValueError("biquad needs six coefficients: b0 b1 b2 a0 a1 a2")
+  b0, b1, b2, a0, a1, a2 = (_num(a) for a in args)
+  if a0 == 0:
+    raise ValueError("biquad's a0 must not be zero")
+  b = torch.tensor([b0 / a0, b1 / a0, b2 / a0], dtype=torch.float64)
+  a = torch.tensor([1.0, a1 / a0, a2 / a0], dtype=torch.float64)
+  y = _F().lfilter(x.detach().cpu().to(torch.float64), a, b, clamp=False)
+  return y.clamp(-1.0, 1.0).to(x.dtype), sr
+
+
+def _fir_shifted(x, h, shift):
+  """y[n] = sum_i h[i] x[n + shift - i]; output keeps the input length."""
+  data = x.detach().cpu().to(torch.float64).numpy()
+  n = data.shape[-1]
+  size = 1 << int(math.ceil(math.log2(max(n + h.shape[0] - 1, 1))))
+  spec = np.fft.rfft(data, size, axis=-1) * np.fft.rfft(h, size)
+  y = np.fft.irfft(spec, size, axis=-1)[..., shift:shift + n]
+  return torch.from_numpy(np.ascontiguousarray(np.clip(y, -1.0, 1.0))).to(x.dtype)
+
+
+def _read_coefs(path):
+  values = []
+  with open(path) as f:
+    for line in f:
+      line = line.split("#", 1)[0]
+      values.extend(_num(v) for v in line.split())
+  return values
+
+
+def _fir(x, sr, args):
+  args = [str(a) for a in args]
+  if len(args) == 1:
+    try:
+      coefs = [float(args[0])]
+    except ValueError:
+      coefs = _read_coefs(args[0])
+  else:
+    coefs = [_num(a) for a in args]
+  if not coefs:
+    raise ValueError("fir needs coefficients, or a file of them")
+  h = np.array(coefs, dtype=np.float64)
+  return _fir_shifted(x, h, (h.shape[0] - 1) // 2), sr
+
+
+def _hilbert(x, sr, args):
+  args = [str(a) for a in args]
+  taps = 0
+  if args:
+    if len(args) != 2 or args[0] != "-n":
+      raise ValueError("hilbert takes only -n taps")
+    taps = int(_num(args[1]))
+    if taps < 3 or taps > 32767 or taps % 2 == 0:
+      raise ValueError("hilbert's taps must be an odd number from 3 to 32767")
+  if not taps:
+    taps = int(sr / 76.5 + 2)
+    taps += 1 - (taps % 2)
+  k = np.arange(taps) - taps // 2
+  safe = np.where(k == 0, 1, k)
+  h = np.where(k % 2 == 0, 0.0, (1 - np.cos(np.pi * k)) / (np.pi * safe))
+  m = taps - 1
+  t = 2 * np.pi * np.arange(taps) / m
+  alpha = 0.16
+  h = h * ((0.5 - 0.5 * alpha) - 0.5 * np.cos(t) + 0.5 * alpha * np.cos(2 * t))
+  return _fir_shifted(x, h, taps // 2), sr
+
+
+# ---------------------------------------------------------------------------
+# divide and oops (sox divide.c and oops.c)
+
+
+def _divide(x, sr, args):
+  if args:
+    raise ValueError("divide takes no options")
+  data = x.detach().cpu().to(torch.float64).numpy()
+  out = data.copy()
+  if data.shape[0] > 1:
+    first = data[0]
+    nonzero = first != 0
+    with np.errstate(divide="ignore", invalid="ignore"):
+      ratio = np.clip(data[1:] / np.where(nonzero, first, 1.0), -1.0, 1.0)
+    # Where the first channel is zero, sox repeats each channel's last output.
+    idx = np.where(nonzero, np.arange(first.shape[0]), -1)
+    idx = np.maximum.accumulate(idx)
+    held = np.where(idx >= 0, ratio[:, np.maximum(idx, 0)], 0.0)
+    out[1:] = held
+  return torch.from_numpy(out).to(x.dtype), sr
+
+
+def _oops(x, sr, args):
+  if args:
+    raise ValueError("oops takes no options")
+  if x.shape[0] < 2:
+    raise RuntimeError("oops needs at least two channels")
+  data = x.detach().cpu().to(torch.float64)
+  diff = (data[0] - data[1]).clamp(-1.0, 1.0)
+  return torch.stack([diff, diff]).to(x.dtype), sr
+
+
+EFFECTS["biquad"] = _biquad
+EFFECTS["fir"] = _fir
+EFFECTS["hilbert"] = _hilbert
+EFFECTS["divide"] = _divide
+EFFECTS["oops"] = _oops
