@@ -68,14 +68,18 @@ def _decode(container, stream):
   return np.concatenate(chunks, axis=1), fmt.rstrip("p")
 
 
+def _duration_samples(stream, sample_rate):
+  if stream.duration and stream.time_base:
+    return int(round(float(stream.duration * stream.time_base) * sample_rate))
+  return 0
+
+
 def info(uri, format=None):
   with _open(uri, format) as container:
     stream = container.streams.audio[0]
     cctx = stream.codec_context
     sample_rate = cctx.sample_rate
-    num_frames = 0
-    if stream.duration and stream.time_base:
-      num_frames = int(round(float(stream.duration * stream.time_base) * sample_rate))
+    num_frames = _duration_samples(stream, sample_rate)
     if not num_frames:
       data, _ = _decode(container, stream)
       num_frames = data.shape[1]
@@ -87,6 +91,11 @@ def load(uri, frame_offset=0, num_frames=-1, normalize=True, channels_first=True
     stream = container.streams.audio[0]
     sample_rate = stream.codec_context.sample_rate
     data, fmt = _decode(container, stream)
+    expected = _duration_samples(stream, sample_rate)
+  if expected and data.shape[1] > expected:
+    # Older FFmpeg keeps the encoder's end padding (AAC); drop it so the length
+    # matches info() on every FFmpeg version.
+    data = data[:, :expected]
   if frame_offset:
     data = data[:, frame_offset:]
   if num_frames is not None and num_frames >= 0:

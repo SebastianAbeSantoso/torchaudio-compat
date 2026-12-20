@@ -186,6 +186,12 @@ def save(uri: InputType, src: torch.Tensor, sample_rate: int, channels_first: bo
           continue
         return _soundfile.save(uri, src, sample_rate, channels_first, fmt, encoding,
                                bits_per_sample)
+      if (fmt in ("ogg", "vorbis") and _soundfile.AVAILABLE
+          and "libvorbis" not in _pyav.av.codecs_available):
+        # FFmpeg's own Vorbis encoder is experimental and can drop audio; PyAV
+        # wheels lack libvorbis, so write Vorbis with libsndfile instead.
+        return _soundfile.save(uri, src, sample_rate, channels_first, fmt, encoding,
+                               bits_per_sample)
       return _pyav.save(uri, src, sample_rate, channels_first, fmt, encoding, bits_per_sample)
     except ValueError:
       raise
