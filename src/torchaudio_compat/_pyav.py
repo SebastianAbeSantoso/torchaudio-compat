@@ -147,7 +147,7 @@ def save(uri, src, sample_rate, channels_first=True, fmt=None, encoding=None,
   else:
     codec = "libopus" if fmt == "opus" else _ENCODER.get(muxer)
   with av.open(uri, mode="w", format=muxer) as container:
-    codec = codec or av.format.ContainerFormat(muxer, "w").default_audio_codec
+    codec = codec or container.default_audio_codec
     if codec == "libopus" and "libopus" not in av.codecs_available:
       codec = "opus"
     if codec == "libvorbis" and "libvorbis" not in av.codecs_available:

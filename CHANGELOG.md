@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+- `torchaudio.io.StreamReader` for audio and video, `StreamWriter`,
+  `CodecConfig` and `AudioEffector` on PyAV, with FFmpeg filter chains.
+- `torchaudio.functional.apply_codec`.
+- Float audio saved as 16-, 24- or 32-bit PCM now rounds like torchaudio 2.8
+  (FFmpeg) did; libsndfile was one step off on some samples.
+- Saving a non-contiguous tensor with soundfile now works.
+- Tests compare torchaudio.io and apply_codec with 44 cases recorded from
+  torchaudio 2.8.0, and the golden tests check values more tightly.
+
 ## 0.1.0 (unreleased)
 
 - `torchaudio.load`, `save` and `info` with torchaudio 2.8's arguments, on

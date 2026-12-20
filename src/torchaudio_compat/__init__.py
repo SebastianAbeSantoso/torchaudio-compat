@@ -8,6 +8,7 @@ After ``pip install torchaudio-compat``, old code works unchanged::
   waveform, sr = torchaudio.load("speech.wav")
   print(torchaudio.info("speech.wav"))
   torchaudio.sox_effects.apply_effects_tensor(waveform, sr, [["gain", "-6"]])
+  reader = torchaudio.io.StreamReader("speech.mp3")
 
 A startup hook calls ``install()`` the first time ``torchaudio`` is imported.
 On torchaudio older than 2.9, ``install()`` does nothing.
@@ -19,7 +20,7 @@ from . import config  # noqa: F401
 from ._io import get_audio_backend, info, list_audio_backends, load, save, set_audio_backend
 from ._meta import AudioMetaData
 
-__version__ = "0.1.0.dev0"
+__version__ = "0.2.0.dev0"
 
 __all__ = ["install", "installed", "AudioMetaData", "info", "load", "save",
            "list_audio_backends", "get_audio_backend", "set_audio_backend"]
@@ -56,7 +57,7 @@ def install(force=False):
   if not force and _version_tuple(getattr(torchaudio, "__version__", "0")) < (2, 9):
     return False
 
-  from . import _io, backend, sox_effects, utils
+  from . import _io, backend, functional, io, sox_effects, utils
 
   torchaudio.AudioMetaData = AudioMetaData
   torchaudio.info = _io.info
@@ -75,6 +76,14 @@ def install(force=False):
     sys.modules[f"torchaudio.backend.{name}"] = module
   torchaudio.sox_effects = sox_effects
   sys.modules["torchaudio.sox_effects"] = sox_effects
+
+  # torchaudio.io (StreamReader, StreamWriter, ...) and functional.apply_codec.
+  if not hasattr(torchaudio, "io") or not hasattr(torchaudio.io, "StreamReader"):
+    torchaudio.io = io
+    sys.modules["torchaudio.io"] = io
+  import torchaudio.functional as ta_functional
+  if not hasattr(ta_functional, "apply_codec"):
+    ta_functional.apply_codec = functional.apply_codec
 
   ta_utils = getattr(torchaudio, "utils", None)
   if ta_utils is None:

@@ -192,6 +192,21 @@ def _subtype(dtype, fmt, encoding, bits_per_sample):
   raise ValueError(f"Unsupported format: {fmt}")
 
 
+# FFmpeg (torchaudio 2.8's default backend) scales floats by 2**15 or 2**31 and
+# rounds; libsndfile scales by 2**15 - 1. Convert here so the files match 2.8's.
+_FLOAT_TO_INT = {"PCM_16": 16, "PCM_S8": 16, "PCM_U8": 16, "PCM_24": 32, "PCM_32": 32}
+
+
+def _float_to_int(data, subtype):
+  bits = _FLOAT_TO_INT[subtype]
+  scale = float(2 ** (bits - 1))
+  x = torch.round(data.to(torch.float64) * scale).clamp(-scale, scale - 1)
+  if subtype == "PCM_U8":
+    # FFmpeg: u8 = round(x * 128) + 128; written through int16 as (u8 - 128) * 256.
+    x = (torch.round(data.to(torch.float64) * 128).clamp(-128, 127)) * 256
+  return x.to(torch.int16 if bits == 16 else torch.int32)
+
+
 _SF_FORMAT = {"wav": "WAV", "amb": "WAV", "flac": "FLAC", "ogg": "OGG", "vorbis": "OGG", "opus": "OGG",
               "mp3": "MP3", "sph": "NIST", "nis": "NIST", "nist": "NIST"}
 
@@ -204,9 +219,12 @@ def save(uri, src, sample_rate, channels_first=True, fmt="wav", encoding=None,
   if channels_first:
     src = src.t()
   data = src.detach().cpu()
+  if data.is_floating_point() and subtype in _FLOAT_TO_INT:
+    data = _float_to_int(data, subtype)
   if data.dtype == torch.uint8:
     # libsndfile has no uint8 input; go through int16 so values keep their meaning.
     data = (data.to(torch.int16) - 128) * 256
   elif data.dtype not in (torch.int16, torch.int32, torch.float32, torch.float64):
     data = data.to(torch.float32)
-  soundfile.write(uri, data.numpy(), sample_rate, subtype=subtype, format=_SF_FORMAT[fmt])
+  arr = np.ascontiguousarray(data.numpy())
+  soundfile.write(uri, arr, sample_rate, subtype=subtype, format=_SF_FORMAT[fmt])

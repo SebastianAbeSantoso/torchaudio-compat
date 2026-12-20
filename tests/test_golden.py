@@ -18,7 +18,8 @@ from conftest import DATA, assert_close, summary
 
 torchaudio_compat.install()
 
-FILES = sorted(p.name for p in DATA.iterdir())
+# The video file is for the StreamReader tests (test_io.py).
+FILES = sorted(p.name for p in DATA.iterdir() if p.suffix != ".mp4")
 # torchaudio 2.8's FFmpeg reported AAC length as a packet count (66) and kept the
 # encoder's end padding; newer FFmpeg drops the padding. Lengths differ, samples match.
 AAC = "aac_stereo_44k.m4a"

@@ -16,8 +16,9 @@ its I/O layer. On a fresh install, code that worked for years now fails:
 - `torchaudio.info`, `torchaudio.AudioMetaData`, `list_audio_backends`,
   `set_audio_backend` and `get_audio_backend` are gone, so libraries such as
   pyannote.audio 3.x and SpeechBrain 1.0 fail at import or on first use.
-- `torchaudio.sox_effects`, the old `torchaudio.backend.*` modules and
-  `torchaudio.utils.download_asset` are gone.
+- `torchaudio.io` (`StreamReader`, `StreamWriter`, `AudioEffector`),
+  `torchaudio.sox_effects`, `functional.apply_codec`, the old
+  `torchaudio.backend.*` modules and `torchaudio.utils.download_asset` are gone.
 - `load(normalize=False)`, `format=` and `backend=` are ignored.
 
 The only fixes were to pin torchaudio 2.8, which pins torch 2.8 and has no
@@ -60,7 +61,8 @@ To turn the hook off, set `TORCHAUDIO_COMPAT_AUTO=0` and call
 | `torchaudio.backend.common`, `soundfile_backend`, `sox_io_backend`, `no_backend` | Restored, with 2.8's deprecation warnings |
 | `torchaudio.sox_effects.apply_effects_tensor`, `apply_effects_file`, `effect_names`, `init_sox_effects`, `shutdown_sox_effects` | Common effects (below) |
 | `torchaudio.utils.download_asset` | Restored |
-| `torchaudio.io.StreamReader`, `StreamWriter`, `functional.apply_codec` | Planned for 0.2 |
+| `torchaudio.io.StreamReader` (audio and video), `StreamWriter`, `CodecConfig`, `AudioEffector` | Restored, on PyAV |
+| `torchaudio.functional.apply_codec` | Restored |
 | `torchaudio.kaldi_io`, `io.play_audio` | Later |
 | `torchaudio.prototype` | Not planned |
 
@@ -83,11 +85,28 @@ few percent. Any other effect (for example `reverb`, `compand`, `silence`)
 raises `NotImplementedError` naming it, and `effect_names()` lists only the
 supported ones.
 
+### torchaudio.io
+
+`StreamReader`, `StreamWriter`, `CodecConfig` and `AudioEffector` keep
+torchaudio 2.8's methods and arguments and run on PyAV, which bundles FFmpeg.
+`filter_desc` and `effect` take FFmpeg filter chains as before, such as
+`"aresample=8000,atempo=0.8"`; only linear chains work (no `;` or `[labels]`).
+Video comes back as `[frames, channels, height, width]` uint8 tensors in
+`rgb24`, `bgr24`, `gray`, `yuv444p` or `yuv420p` (planes at full size, as in
+2.8). Decoding and encoding run on the CPU, so `hw_accel` is ignored with a
+warning, and `decoder=` can only name FFmpeg's default decoder.
+
+`AudioEffector` with `format="mp3"` or `"ogg"` encodes through libsndfile,
+because PyAV leaves the MP3 encoder delay out of the file header and only has
+a stereo-only Vorbis encoder. `CodecConfig`'s bit rate then maps to
+libsndfile's quality level, roughly.
+
 ## Matching torchaudio 2.8
 
 The tests compare every result with output recorded from torchaudio 2.8.0 on
-13 files in 13 formats (`tests/golden/ta28.json`, made by
-`scripts/record_golden.py`). Where 2.8's backends disagreed, this package
+13 files in 13 formats and a small video (`tests/golden/ta28.json` and
+`tests/golden/ta28_io.json`, made by `scripts/record_golden.py` and
+`scripts/record_golden_io.py`). Where 2.8's backends disagreed, this package
 follows 2.8's default (FFmpeg) backend, which is what code without
 `backend=` got:
 
@@ -103,6 +122,16 @@ Known differences:
   `load()` kept the encoder's end padding. Here `num_frames` is the sample
   count, and loads are a few hundred samples shorter; the samples themselves
   match.
+- Video scaling and pixel-format changes go through a newer swscale than 2.8's
+  FFmpeg 6.1, so a few pixel values move by a step or two.
+- `StreamReader` buffers: when old frames are dropped (`buffer_chunk_size`),
+  2.8 kept reporting `pts` as if nothing was dropped; here `pts` is the real
+  time of the chunk.
+- `StreamWriter` MP3 files decode with 529 extra samples of encoder delay at the
+  start, because PyAV does not write LAME's delay into the header.
+- `apply_codec` went through sox in 2.8; here it goes through libsndfile, so
+  mu-law rounds slightly differently and MP3 output keeps the input length
+  (sox added LAME's padding).
 - `backend="sox"` is served by soundfile or PyAV, with a warning.
 - `buffer_size` and `compression` are accepted and ignored.
 

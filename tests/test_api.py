@@ -61,6 +61,8 @@ def test_names_are_back():
                "get_audio_backend", "set_audio_backend"):
     assert hasattr(torchaudio, name), name
   assert torchaudio.utils.download_asset
+  assert torchaudio.functional.apply_codec
+  from torchaudio.io import AudioEffector, CodecConfig, StreamReader, StreamWriter  # noqa: F401
 
 
 def test_backend_functions():
