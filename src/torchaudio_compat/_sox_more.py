@@ -9,6 +9,7 @@ and silence.c, by Chris Bagwell), re-implemented here from their published
 behavior; the filters run block by block in NumPy so long files stay fast.
 """
 import math
+import re
 
 import numpy as np
 import torch
@@ -1107,3 +1108,690 @@ EFFECTS["fir"] = _fir
 EFFECTS["hilbert"] = _hilbert
 EFFECTS["divide"] = _divide
 EFFECTS["oops"] = _oops
+
+
+# ---------------------------------------------------------------------------
+# firfit (sox firfit.c): an FIR fitted to gain knots read from a file
+
+
+def _firfit(x, sr, args):
+  if len(args) != 1:
+    raise ValueError("firfit needs one knots file of 'frequency gain-dB' lines")
+  values = _read_coefs(str(args[0]))
+  if len(values) < 2 or len(values) % 2:
+    raise ValueError("firfit's knots file needs pairs of frequency and gain")
+  knots = list(zip(values[0::2], values[1::2], strict=True))
+  log_freqs = [math.log(max(f, 1.0)) for f, _ in knots]
+  gains = [g for _, g in knots]
+  y2 = _natural_spline(log_freqs, gains)
+  size = 8192
+  while size < sr / 2:
+    size <<= 1
+  freqs = sr * np.arange(size // 2 + 1) / size
+  inside = _spline_eval(log_freqs, gains, y2, np.log(np.maximum(freqs, 1.0)))
+  gain_db = np.where(freqs < max(knots[0][0], 1.0), gains[0],
+                     np.where(freqs > knots[-1][0], gains[-1], inside))
+  num_taps = 2047
+  impulse = np.fft.irfft(10 ** (gain_db / 20), size)
+  h = impulse[(size - num_taps // 2 + np.arange(num_taps)) % size]
+  t = 2 * np.pi * np.arange(num_taps) / (num_taps - 1)
+  h = h * (0.3635819 - 0.4891775 * np.cos(t) + 0.1365995 * np.cos(2 * t)
+           - 0.0106411 * np.cos(3 * t))
+  return _fir_shifted(x, h, num_taps // 2), sr
+
+
+# ---------------------------------------------------------------------------
+# stat and stats (sox stat.c and stats.c): print statistics to stderr; the
+# audio passes through unchanged.
+
+
+def _as_sox_samples(x):
+  """The 32-bit integer samples sox saw for a float tensor."""
+  data = x.detach().cpu().to(torch.float64).numpy()
+  return np.clip(np.round(data * 2.0 ** 31), -2.0 ** 31, 2.0 ** 31 - 1)
+
+
+def _seqsum(values):
+  """Add up in order, one by one, as sox does (NumPy's sum adds pairwise)."""
+  return float(np.cumsum(values)[-1]) if values.shape[0] else 0.0
+
+
+def _stat(x, sr, args):
+  import sys
+  args = [str(a) for a in args]
+  scale = 2147483647.0
+  volume = 0
+  srms = False
+  i = 0
+  while i < len(args):
+    if args[i] == "-s" and i + 1 < len(args):
+      scale = _num(args[i + 1])
+      i += 2
+    elif args[i] == "-rms":
+      srms, i = True, i + 1
+    elif args[i] == "-v":
+      volume, i = 1, i + 1
+    elif args[i] == "-d":
+      volume, i = 2, i + 1
+    elif args[i] == "-freq":
+      raise NotImplementedError("stat -freq is not supported by torchaudio-compat")
+    else:
+      raise ValueError(f"stat does not understand {args[i]!r}")
+  samples = _as_sox_samples(x).T.reshape(-1) / scale  # interleaved, as sox reads it
+  ct = samples.shape[0]
+  if not ct:
+    return x, sr
+  smin, smax = float(samples.min()), float(samples.max())
+  amp = max(-smin, smax)
+  out = sys.stderr
+  if volume == 1 and amp > 0:
+    out.write("%.3f\n" % (2147483647.0 / (amp * scale)))
+    return x, sr
+  if volume == 2:
+    out.write("\n\n")
+  delta = np.abs(np.diff(samples, prepend=samples[0]))
+  asum, sum1, sum2 = _seqsum(np.abs(samples)), _seqsum(samples), _seqsum(samples ** 2)
+  dmin, dmax = float(delta.min()), float(delta.max())
+  dsum1, dsum2 = _seqsum(delta), _seqsum(delta ** 2)
+  mid = (smin + smax) / 2
+  rms = math.sqrt(sum2 / ct)
+  out.write("Samples read:      %12d\n" % ct)
+  out.write("Length (seconds):  %12.6f\n" % (ct / sr / x.shape[0]))
+  if srms:
+    out.write("Scaled by rms:     %12.6f\n" % rms)
+    smin, smax, mid, asum, sum1, dmin, dmax, dsum1 = (
+        v / rms for v in (smin, smax, mid, asum, sum1, dmin, dmax, dsum1))
+    sum2, dsum2 = sum2 / rms ** 2, dsum2 / rms ** 2
+  else:
+    out.write("Scaled by:         %12.1f\n" % scale)
+  out.write("Maximum amplitude: %12.6f\n" % smax)
+  out.write("Minimum amplitude: %12.6f\n" % smin)
+  out.write("Midline amplitude: %12.6f\n" % mid)
+  out.write("Mean    norm:      %12.6f\n" % (asum / ct))
+  out.write("Mean    amplitude: %12.6f\n" % (sum1 / ct))
+  out.write("RMS     amplitude: %12.6f\n" % math.sqrt(sum2 / ct))
+  out.write("Maximum delta:     %12.6f\n" % dmax)
+  out.write("Minimum delta:     %12.6f\n" % dmin)
+  out.write("Mean    delta:     %12.6f\n" % (dsum1 / max(ct - 1, 1)))
+  out.write("RMS     delta:     %12.6f\n" % math.sqrt(dsum2 / max(ct - 1, 1)))
+  freq = math.sqrt(dsum2 / sum2) * sr / (math.pi * 2) if sum2 else 0.0
+  out.write("Rough   frequency: %12d\n" % int(freq))
+  if amp > 0:
+    out.write("Volume adjustment: %12.3f\n" % (2147483647.0 / (amp * scale)))
+  return x, sr
+
+
+def _sigfigs3(number):
+  text = "%#.3g" % number
+  m = re.match(r"^(\d+)\.(\d*)(?:e\+?(-?\d+))?$", text)
+  if not m:
+    return text
+  a, b, c = int(m.group(1)), m.group(2), m.group(3)
+  if c is None:
+    if b and int(b):
+      return text
+    c = 2
+  else:
+    a = 100 * a + int(b or 0)
+    c = int(c)
+  symbols = ["", "k", "M", "G", "T", "P", "E", "Z", "Y"]
+  if c < len(symbols) * 3:
+    if c % 3 == 0:
+      return "%d.%02d%s" % (a // 100, a % 100, symbols[c // 3])
+    if c % 3 == 1:
+      return "%d.%d%s" % (a // 10, a % 10, symbols[c // 3])
+    return "%d%s" % (a, symbols[c // 3])
+  return text
+
+
+def _to_db(v):
+  return 20 * math.log10(v) if v > 0 else float("-inf")
+
+
+def _stats_channel(ints, sr, time_constant):
+  d = ints / 2.0 ** 31
+  n = d.shape[0]
+  mult = math.exp(-1 / time_constant / sr)
+  tc_samples = int(5 * time_constant * sr + 0.5)
+  # Running mean square, as sox's one-pole average.
+  avg = _F().lfilter(torch.from_numpy(d * d)[None], torch.tensor([1.0, -mult], dtype=torch.float64),
+                     torch.tensor([1 - mult, 0.0], dtype=torch.float64), clamp=False)[0].numpy()
+  sigma_x2 = _seqsum(d * d)
+  if n > tc_samples:
+    window = avg[tc_samples:]
+    min_s2, max_s2 = float(window.min()), float(window.max())
+  else:
+    min_s2 = max_s2 = sigma_x2 / n
+  dmin, dmax = float(d.min()), float(d.max())
+
+  def runs(value):
+    hit = d == value
+    count = int(hit.sum())
+    edges = np.diff(np.concatenate([[0], hit.astype(np.int8), [0]]))
+    lengths = np.flatnonzero(edges == -1) - np.flatnonzero(edges == 1)
+    return count, float((lengths.astype(np.float64) ** 2).sum())
+
+  min_count, min_runs = runs(dmin)
+  max_count, max_runs = runs(dmax)
+  mask = int(np.bitwise_or.reduce(ints.astype(np.int64) & 0xFFFFFFFF)) if n else 0
+  return {"n": n, "sigma_x": _seqsum(d), "sigma_x2": sigma_x2, "min": dmin, "max": dmax,
+          "min_s2": min_s2, "max_s2": max_s2, "count": min_count + max_count,
+          "runs": min_runs + max_runs, "mask": mask}
+
+
+def _bit_depth(mask, vmin, vmax):
+  result = 32
+  while result and not (mask & 1):
+    result -= 1
+    mask >>= 1
+  x = result
+
+  def sample(v):
+    return int(np.clip(np.round(v * 2.0 ** 31), -2.0 ** 31, 2.0 ** 31 - 1)) & 0xFFFFFFFF
+
+  m = sample(vmax)
+  if vmin < 0:
+    m |= (~(sample(vmin) << 1)) & 0xFFFFFFFF
+  while result and not (m & 0x80000000):
+    result -= 1
+    m = (m << 1) & 0xFFFFFFFF
+  return result, x
+
+
+def _stats(x, sr, args):
+  import sys
+  args = [str(a) for a in args]
+  scale, scale_bits, hex_bits, time_constant = 1.0, 0, False, 0.05
+  i = 0
+  while i < len(args):
+    opt = args[i]
+    if opt in ("-s", "-b", "-x", "-w") and i + 1 < len(args):
+      v = _num(args[i + 1])
+      if opt == "-s":
+        scale = v
+      elif opt == "-w":
+        time_constant = v
+      else:
+        scale_bits, hex_bits = int(v), opt == "-x"
+      i += 2
+    else:
+      raise ValueError(f"stats does not understand {opt!r}")
+  ints = _as_sox_samples(x)
+  chans = [_stats_channel(c, sr, time_constant) for c in ints]
+  if not chans or not chans[0]["n"]:
+    return x, sr
+  out = []
+
+  def value(v):
+    if scale_bits:
+      mult = 1 << (scale_bits - 1)
+      v = math.floor(v * mult + 0.5)
+      iv = int(min(v, mult - 1.0))
+      if hex_bits:
+        if v < 0:
+          text = "%x" % -iv
+          return " " + " " * (9 - len(text) - 1) + "-" + text
+        return " %9x" % iv
+      return " %9d" % iv
+    return " %9.*f" % (6 if abs(scale) < 10 else 5, scale * v)
+
+  n = len(chans) if len(chans) > 1 else 0
+  cmin = min(c["min"] for c in chans)
+  cmax = max(c["max"] for c in chans)
+  sigma_x2 = sum(c["sigma_x2"] for c in chans)
+  num = sum(c["n"] for c in chans)
+  max_sigma_x = 0.0
+  for c in chans:
+    if abs(c["sigma_x"]) > abs(max_sigma_x):
+      max_sigma_x = c["sigma_x"]
+  min_s2 = min(c["min_s2"] for c in chans)
+  max_s2 = max(c["max_s2"] for c in chans)
+  count = sum(c["count"] for c in chans)
+  run = sum(c["runs"] for c in chans)
+  mask = 0
+  for c in chans:
+    mask |= c["mask"]
+  avg_peak = sum(max(-c["min"], c["max"]) for c in chans) / len(chans)
+  per = chans if n else []
+  first = chans[0]
+
+  if n == 2:
+    out.append("             Overall     Left      Right\n")
+  elif n:
+    out.append("             Overall" + "".join("     Ch%-3d" % (k + 1) for k in range(n)) + "\n")
+  out.append("DC offset " + value(max_sigma_x / first["n"]) + "".join(value(c["sigma_x"] / c["n"]) for c in per))
+  out.append("\nMin level " + value(cmin) + "".join(value(c["min"]) for c in per))
+  out.append("\nMax level " + value(cmax) + "".join(value(c["max"]) for c in per))
+  out.append("\nPk lev dB %10.2f" % _to_db(max(-cmin, cmax))
+             + "".join("%10.2f" % _to_db(max(-c["min"], c["max"])) for c in per))
+  out.append("\nRMS lev dB%10.2f" % _to_db(math.sqrt(sigma_x2 / num))
+             + "".join("%10.2f" % _to_db(math.sqrt(c["sigma_x2"] / c["n"])) for c in per))
+  out.append("\nRMS Pk dB %10.2f" % _to_db(math.sqrt(max_s2))
+             + "".join("%10.2f" % _to_db(math.sqrt(c["max_s2"])) for c in per))
+
+  def trough(v):
+    return "%10.2f" % _to_db(math.sqrt(v)) if v != 1 else "         -"
+
+  out.append("\nRMS Tr dB " + trough(min_s2) + "".join(trough(c["min_s2"]) for c in per))
+  if len(chans) > 1:
+    out.append("\nCrest factor       -")
+  else:
+    out.append("\nCrest factor %7.2f" % (avg_peak / math.sqrt(sigma_x2 / num) if sigma_x2 else 1))
+  out.append("".join("%10.2f" % (max(-c["min"], c["max"]) / math.sqrt(c["sigma_x2"] / c["n"])
+                                 if c["sigma_x2"] else 1) for c in per))
+  out.append("\nFlat factor%9.2f" % _to_db(run / count)
+             + "".join("%10.2f" % _to_db(c["runs"] / c["count"]) for c in per))
+  out.append("\nPk count %11s" % _sigfigs3(count / len(chans))
+             + "".join("%10s" % _sigfigs3(float(c["count"])) for c in per))
+  b1, b2 = _bit_depth(mask, cmin, cmax)
+  out.append("\nBit-depth      %2d/%-2d" % (b1, b2))
+  for c in per:
+    b1, b2 = _bit_depth(c["mask"], c["min"], c["max"])
+    out.append("     %2d/%-2d" % (b1, b2))
+  out.append("\nNum samples %8s" % _sigfigs3(float(first["n"])))
+  out.append("\nLength s  %10.3f" % (first["n"] / sr))
+  out.append("\nScale max " + value(1.0))
+  out.append("\nWindow s  %10.3f" % time_constant)
+  out.append("\n")
+  sys.stderr.write("".join(out))
+  return x, sr
+
+
+EFFECTS["firfit"] = _firfit
+EFFECTS["stat"] = _stat
+EFFECTS["stats"] = _stats
+
+
+# ---------------------------------------------------------------------------
+# synth (sox synth.c): make tones and noise, or mix or modulate the input
+
+
+_SYNTH_TYPES = ("sine", "square", "sawtooth", "triangle", "trapezium", "trapetz", "exp",
+                "whitenoise", "noise", "tpdfnoise", "pinknoise", "brownnoise", "pluck")
+_SYNTH_NOISE = ("whitenoise", "noise", "tpdfnoise", "pinknoise", "brownnoise")
+_SYNTH_COMBINE = ("create", "mix", "amod", "fmod")
+_SYNTH_SWEEPS = ":+/-"  # linear, square, exponential, exponential per cycle
+
+
+def _synth_freq(text):
+  text = str(text).strip()
+  if text.startswith("%"):
+    return 440.0 * 2 ** (_num(text[1:]) / 12)
+  if text.lower().endswith("k"):
+    return _num(text[:-1]) * 1000
+  return _num(text)
+
+
+def _synth_split_freq(text):
+  """Split '500-1500' into (500, '-', 1500); a leading '%-3' keeps its sign."""
+  start = 1 if text[:1] in "%" and text[1:2] == "-" else 0
+  start = start + 1 if text[:1] == "%" else start
+  for i in range(start + 1, len(text)):
+    if text[i] in _SYNTH_SWEEPS and text[i - 1] not in "eE":
+      return _synth_freq(text[:i]), text[i], _synth_freq(text[i + 1:])
+  f = _synth_freq(text)
+  return f, None, f
+
+
+def _synth_parse(args):
+  args = [str(a) for a in args]
+  i = 0
+  if i < len(args) and args[i] == "-n":
+    i += 1
+  if i < len(args) and args[i] == "-j":
+    raise NotImplementedError("synth -j is not supported by torchaudio-compat")
+  length = None
+  if i < len(args) and (args[i][:1].isdigit() or args[i][:1] == "."):
+    length = args[i]
+    i += 1
+  master = {"type": "sine", "combine": "create", "freq": 440.0, "freq2": 440.0, "sweep": None,
+            "offset": 0.0, "phase": 0.0, "p1": -1.0, "p2": -1.0, "p3": -1.0}
+
+  def numbers(chan, i):
+    for key in ("offset", "phase", "p1", "p2", "p3"):
+      if i < len(args):
+        try:
+          chan[key] = float(args[i])
+        except ValueError:
+          break
+        i += 1
+    return i
+
+  i = numbers(master, i)
+  chans = []
+  while i < len(args):
+    if args[i] not in _SYNTH_TYPES:
+      raise ValueError(f"synth: unknown type {args[i]!r}")
+    chan = dict(master, type=args[i])
+    chans.append(chan)
+    i += 1
+    if i < len(args) and args[i] in _SYNTH_COMBINE:
+      chan["combine"] = args[i]
+      i += 1
+    if i < len(args) and args[i] not in _SYNTH_TYPES and not args[i].startswith("-"):
+      f1, sweep, f2 = _synth_split_freq(args[i])
+      if sweep is not None:
+        if chan["type"] in _SYNTH_NOISE:
+          raise ValueError("synth can't sweep this type")
+        if length is None:
+          raise ValueError("synth: duration must be given when using freq2")
+      chan.update(freq=f1, freq2=f2, sweep=sweep)
+      i += 1
+    i = numbers(chan, i)
+  if not chans:
+    chans.append(dict(master))
+  for chan in chans:
+    for key in ("offset", "phase", "p1", "p2", "p3"):
+      if chan[key] >= 0 or key == "offset":
+        chan[key] = chan[key] / 100.0
+  return length, chans
+
+
+def _synth_defaults(chan):
+  t, p1, p2, p3 = chan["type"], chan["p1"], chan["p2"], chan["p3"]
+  if t in ("square", "triangle") and p1 < 0:
+    p1 = 0.5
+  elif t in ("trapezium", "trapetz"):
+    if p1 < 0:
+      p1, p2, p3 = 0.1, 0.5, 0.6
+    elif p2 < 0:
+      if p1 <= 0.5:
+        p2 = (1 - 2 * p1) / 2
+        p3 = p2 + p1
+      else:
+        p2, p3 = p1, 1.0
+    elif p3 < 0:
+      p3 = 1.0
+  elif t == "exp":
+    p1 = 0.5 if p1 < 0 else p1
+    p2 = 1.0 if p2 < 0 else p2
+  return p1, p2, p3
+
+
+def _synth_wave(chan, n, sr, todo, rng):
+  t = chan["type"]
+  k = np.arange(n, dtype=np.float64)
+  if t in _SYNTH_NOISE:
+    if t in ("whitenoise", "noise"):
+      return rng.uniform(-1, 1, n)
+    if t == "tpdfnoise":
+      return 0.5 * (rng.uniform(-1, 1, n) + rng.uniform(-1, 1, n))
+    if t == "pinknoise":
+      return _pink_noise(n, rng) * 1.6455  # to the level measured from 2.8's sox
+    out = np.empty(n)
+    last = 0.0
+    steps = rng.uniform(-1, 1, n) / 16
+    for j in range(n):  # brown noise: a bounded random walk
+      v = last + steps[j]
+      while abs(v) > 1:
+        v = last + rng.uniform(-1, 1) / 16
+      out[j] = last = v
+    return out
+  if t == "pluck":
+    raise NotImplementedError("synth pluck is not supported by torchaudio-compat")
+  f, f2, sweep = chan["freq"], chan["freq2"], chan["sweep"]
+  elapsed = k / sr
+  if sweep is None or sweep == ":":
+    mult = (f2 - f) / todo / 2 if todo else 0.0
+    phase = (f + k * mult) * k / sr  # sox's macro: (f + n * mult) * n / rate
+  elif sweep == "+":
+    mult = math.sqrt(abs(f2 - f)) / todo / math.sqrt(3.0) if todo else 0.0
+    if f > f2:
+      mult = -mult
+    phase = (f + np.sign(mult) * (k * mult) ** 2) * k / sr
+  elif sweep == "/":
+    if f * f2 == 0:
+      raise ValueError("synth: invalid frequency for exponential sweep")
+    mult = math.log(f2 / f) / todo * sr if todo else 1.0
+    phase = (f / mult) * np.exp(mult * k / sr)
+  else:
+    if f * f2 == 0:
+      raise ValueError("synth: invalid frequency for exponential sweep")
+    mult = (math.log(f2) - math.log(f)) / todo if todo else 1.0
+    phase = np.empty(n)
+    start = 0.0
+    for j in range(n):
+      fj = f * math.exp(j * mult)
+      cyc = elapsed[j] - start
+      if fj * cyc >= 1:
+        start += 1 / fj
+        cyc = elapsed[j] - start
+      phase[j] = fj * cyc
+  phase = np.fmod(phase + chan["phase"], 1.0)
+  p1, p2, p3 = _synth_defaults(chan)
+  if t == "sine":
+    return np.sin(2 * np.pi * phase)
+  if t == "square":
+    return -1.0 + 2.0 * (phase < p1)
+  if t == "sawtooth":
+    return -1.0 + 2.0 * phase
+  if t == "triangle":
+    return np.where(phase < p1, -1 + 2 * phase / p1, 1 - 2 * (phase - p1) / (1 - p1))
+  if t in ("trapezium", "trapetz"):
+    return np.select([phase < p1, phase < p2, phase < p3],
+                     [-1 + 2 * phase / p1, 1.0, 1 - 2 * (phase - p2) / (p3 - p2)], -1.0)
+  base = 10 ** (p2 * -100 / 20)  # exp
+  rise = base * np.exp(phase * math.log(1 / base) / p1)
+  fall = base * np.exp((1 - phase) * math.log(1 / base) / (1 - p1))
+  return np.where(phase < p1, rise, fall) * 2 - 1
+
+
+def _pink_noise(n, rng, rows=16):
+  """Voss-McCartney pink noise, as sox uses (Phil Burk's algorithm)."""
+  out = np.empty(n)
+  table = np.zeros(rows)
+  running = 0.0
+  counter = 0
+  scale = 1.0 / ((rows + 1) * (1 << 23))
+  for j in range(n):
+    counter = (counter + 1) & ((1 << rows) - 1)
+    if counter:
+      zeros = (counter & -counter).bit_length() - 1
+      new = rng.integers(-(1 << 23), 1 << 23)
+      running += new - table[zeros]
+      table[zeros] = new
+    out[j] = (running + rng.integers(-(1 << 23), 1 << 23)) * scale
+  return out
+
+
+def _synth(x, sr, args):
+  from .sox_effects import _time_samples
+  length, specs = _synth_parse(args)
+  n_in = x.shape[-1]
+  todo = _time_samples(length, sr) if length is not None else n_in
+  n = min(todo, n_in) if length is not None else n_in
+  data = x.detach().cpu().to(torch.float64).numpy()[:, :n]
+  rng = np.random.default_rng()
+  out = np.empty_like(data)
+  for c in range(data.shape[0]):
+    chan = specs[c % len(specs)]
+    wave = _synth_wave(chan, n, sr, todo, rng)
+    wave = wave * (1 - abs(chan["offset"])) + chan["offset"]
+    combine = chan["combine"]
+    if combine == "create":
+      out[c] = wave
+    elif combine == "mix":
+      out[c] = (wave + data[c]) / 2
+    elif combine == "amod":
+      out[c] = (wave + 1) * data[c] / 2
+    else:
+      out[c] = wave * data[c]
+  out = np.clip(out, -1.0, 1.0)
+  return torch.from_numpy(np.ascontiguousarray(out)).to(x.dtype), sr
+
+
+EFFECTS["synth"] = _synth
+
+
+# ---------------------------------------------------------------------------
+# mcompand (sox mcompand.c): split into bands with Linkwitz-Riley crossovers,
+# compand each band, and add the bands back up.
+
+
+def _crossover(data, sr, freq):
+  w0 = 2 * math.pi * freq / sr
+  alpha = math.sin(w0) / (2 * math.sqrt(0.5))
+  cw = math.cos(w0)
+  a = np.array([1 + alpha, -2 * cw, 1 - alpha])
+  lp = np.array([(1 - cw) / 2, 1 - cw, (1 - cw) / 2]) / a[0]
+  hp = np.array([(1 + cw) / 2, -(1 + cw), (1 + cw) / 2]) / a[0]
+  a = a / a[0]
+  # Fourth order: each Butterworth biquad squared.
+  a4 = torch.from_numpy(np.convolve(a, a))
+  lfilter = _F().lfilter
+  t = torch.from_numpy(data)
+  low = lfilter(t, a4, torch.from_numpy(np.convolve(lp, lp)), clamp=False).numpy()
+  high = lfilter(t, a4, torch.from_numpy(np.convolve(hp, hp)), clamp=False).numpy()
+  return low, high
+
+
+def _mcompand(x, sr, args):
+  args = [str(a) for a in args]
+  if len(args) % 2 == 0:
+    raise ValueError("mcompand needs bands separated by crossover frequencies")
+  bands = args[0::2]
+  freqs = [_freq_value(f) for f in args[1::2]]
+  if any(f2 <= f1 for f1, f2 in zip(freqs, freqs[1:], strict=False)):
+    raise ValueError("mcompand: crossover frequencies must rise")
+  rest = x.detach().cpu().to(torch.float64).numpy()
+  total = np.zeros_like(rest)
+  for k, band in enumerate(bands):
+    if k < len(freqs):
+      part, rest = _crossover(rest, sr, freqs[k])
+    else:
+      part = rest
+    y, _ = _compand(torch.from_numpy(part), sr, band.split())
+    total += y.numpy()
+  return torch.from_numpy(np.clip(total, -1.0, 1.0)).to(x.dtype), sr
+
+
+EFFECTS["mcompand"] = _mcompand
+
+
+# ---------------------------------------------------------------------------
+# bend (sox bend.c): pitch bends with Stephan Bernsee's phase-vocoder pitch
+# shifter. sox keeps most of its buffers in 32-bit floats; so does this port.
+
+
+def _bend_parse(specs, sr, length):
+  from .sox_effects import _position
+  bends = []
+  last = 0
+  for spec in specs:
+    parts = str(spec).split(",")
+    if len(parts) != 3:
+      raise ValueError(f"bend: expected start,cents,end, got {spec!r}")
+    start = _position(parts[0], sr, length, last)
+    cents = _num(parts[1])
+    if cents == 0:
+      raise ValueError("bend: cents must not be zero")
+    end = _position(parts[2], sr, length, start)
+    if end < start:
+      raise ValueError(f"bend {len(bends) + 1} has negative width")
+    if bends and start < bends[-1][0]:
+      raise ValueError(f"bend {len(bends) + 1} overlaps with previous one")
+    bends.append((start, cents, end - start))
+    last = end  # a relative start counts from the end of the bend before
+  return bends
+
+
+def _bend_channel(sig, sr, bends, frame_rate, ovsamp):
+  f32 = np.float32
+  n = int(sr / frame_rate + 0.5)
+  size = 2
+  while n > 2:
+    size <<= 1
+    n >>= 1
+  half = size // 2
+  step = size // ovsamp
+  freq_per_bin = sr / size
+  expct = 2.0 * math.pi * step / size
+  latency = size - step
+  window = -0.5 * np.cos(2 * np.pi * np.arange(size) / size) + 0.5
+  bins = np.arange(half + 1)
+  in_fifo = np.zeros(size, f32)
+  out_fifo = np.zeros(size, f32)
+  accum = np.zeros(size, f32)
+  last_phase = np.zeros(half + 1, f32)
+  sum_phase = np.zeros(half + 1, f32)
+  shift = 1.0
+  bends_pos = 0
+  rover = latency
+  x = sig.astype(f32)
+  out = np.empty(sig.shape[0], f32)
+  in_pos = 0
+  for i in range(sig.shape[0]):
+    in_pos += 1
+    in_fifo[rover] = x[i]
+    out[i] = out_fifo[rover - latency]
+    rover += 1
+    if rover < size:
+      continue
+    pitch = f32(shift)
+    if bends_pos < len(bends) and in_pos >= bends[bends_pos][0] + bends[bends_pos][2]:
+      shift *= 2.0 ** (bends[bends_pos][1] / 1200)
+      pitch = f32(shift)
+      bends_pos += 1
+    if bends_pos < len(bends) and in_pos >= bends[bends_pos][0]:
+      start, cents, dur = bends[bends_pos]
+      progress = (in_pos - start) / dur
+      progress = (1 - math.cos(math.pi * progress)) * cents * (0.5 / 1200)
+      pitch = f32(shift * 2.0 ** progress)
+    rover = latency
+    spec = np.fft.fft(in_fifo.astype(np.float64) * window)[:half + 1]
+    magn = (2.0 * np.abs(spec)).astype(f32)
+    phase = np.arctan2(spec.imag, spec.real)
+    tmp = phase - last_phase
+    last_phase = phase.astype(f32)
+    tmp = tmp - bins * expct
+    qpd = np.trunc(tmp / math.pi).astype(np.int64)
+    qpd = np.where(qpd >= 0, qpd + (qpd & 1), qpd - (qpd & 1))
+    tmp = tmp - math.pi * qpd
+    tmp = ovsamp * tmp / (2.0 * math.pi)
+    ana_freq = (bins * freq_per_bin + tmp * freq_per_bin).astype(f32)
+    syn_magn = np.zeros(half + 1, f32)
+    syn_freq = np.zeros(half + 1, f32)
+    index = (bins.astype(f32) * pitch).astype(np.int64)
+    keep = index <= half
+    np.add.at(syn_magn, index[keep], magn[keep])
+    # The last source bin that maps to a target wins, as in sox's loop.
+    syn_freq[index[keep]] = ana_freq[keep] * pitch
+    tmp = syn_freq.astype(np.float64) - bins * freq_per_bin
+    tmp /= freq_per_bin
+    tmp = 2.0 * math.pi * tmp / ovsamp
+    tmp += bins * expct
+    sum_phase = (sum_phase.astype(np.float64) + tmp).astype(f32)
+    ph = sum_phase.astype(np.float64)
+    full = np.zeros(size, np.complex128)
+    full[:half + 1] = syn_magn * (np.cos(ph) + 1j * np.sin(ph))
+    time = np.fft.ifft(full).real * size
+    accum = (accum + (2.0 * window * time / (half * ovsamp))).astype(f32)
+    out_fifo[:step] = accum[:step]
+    accum[:size - step] = accum[step:].copy()
+    accum[size - step:] = 0
+    in_fifo[:latency] = in_fifo[step:step + latency].copy()
+  return out
+
+
+def _bend(x, sr, args):
+  args = [str(a) for a in args]
+  frame_rate, ovsamp = 25, 16
+  i = 0
+  while i < len(args) and args[i] in ("-f", "-o") and i + 1 < len(args):
+    if args[i] == "-f":
+      frame_rate = int(_num(args[i + 1]))
+    else:
+      ovsamp = int(_num(args[i + 1]))
+    i += 2
+  if not 10 <= frame_rate <= 80 or not 4 <= ovsamp <= 32:
+    raise ValueError("bend: -f must be 10 to 80 and -o 4 to 32")
+  bends = _bend_parse(args[i:], sr, x.shape[-1])
+  if not any(d for _, _, d in bends):
+    return x, sr
+  data = x.detach().cpu().to(torch.float64).numpy()
+  out = np.stack([_bend_channel(c, sr, bends, frame_rate, ovsamp) for c in data])
+  out = np.clip(out.astype(np.float64), -1.0, 1.0)
+  return torch.from_numpy(out).to(x.dtype), sr
+
+
+EFFECTS["bend"] = _bend

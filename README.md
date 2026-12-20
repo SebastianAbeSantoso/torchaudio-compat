@@ -73,17 +73,21 @@ reads, through PyAV. File paths and file-like objects both work.
 
 ### sox effects
 
-`allpass`, `band`, `bandpass`, `bandreject`, `bass`, `biquad`, `channels`,
-`chorus`, `compand`, `contrast`, `dcshift`, `deemph`, `delay`, `dither`,
-`divide`, `downsample`, `earwax`, `echo`, `echos`, `equalizer`, `fade`, `fir`,
-`flanger`, `gain`, `highpass`, `hilbert`, `loudness`, `lowpass`, `norm`, `oops`,
-`overdrive`, `pad`, `phaser`, `pitch`, `rate`, `remix`, `repeat`, `reverb`,
-`reverse`, `riaa`, `silence`, `sinc`, `speed`, `stretch`, `swap`, `tempo`,
-`treble`, `tremolo`, `trim`, `upsample`, `vad`, `vol`.
+`allpass`, `band`, `bandpass`, `bandreject`, `bass`, `bend`, `biquad`,
+`channels`, `chorus`, `compand`, `contrast`, `dcshift`, `deemph`, `delay`,
+`dither`, `divide`, `downsample`, `earwax`, `echo`, `echos`, `equalizer`,
+`fade`, `fir`, `firfit`, `flanger`, `gain`, `highpass`, `hilbert`, `loudness`,
+`lowpass`, `mcompand`, `norm`, `oops`, `overdrive`, `pad`, `phaser`, `pitch`,
+`rate`, `remix`, `repeat`, `reverb`, `reverse`, `riaa`, `silence`, `sinc`,
+`speed`, `stat`, `stats`, `stretch`, `swap`, `synth`, `tempo`, `treble`,
+`tremolo`, `trim`, `upsample`, `vad`, `vol`.
+
+That is every effect torchaudio 2.8's `apply_effects_tensor` could run.
 
 They take the same arguments as the sox command line. `reverb`, `silence`,
 `compand`, `chorus`, `echo`, `echos`, `tremolo`, `sinc`, `loudness`, `earwax`,
-`stretch`, `biquad`, `fir`, `hilbert`, `divide`, `oops` and the simple ones follow sox's own algorithms and match torchaudio
+`stretch`, `biquad`, `fir`, `firfit`, `hilbert`, `divide`, `oops`,
+`mcompand`, `synth` and the simple ones follow sox's own algorithms and match torchaudio
 2.8 to about six decimal places, quirks included (for example, sox's
 `chorus -s` delays by only 0 to `depth` milliseconds, `echos` feeds each delay
 line twice the input of the one before, and `sinc 300-3k` inverts the signal,
@@ -93,10 +97,16 @@ and match to about 0.1%; `tempo` and `pitch` use a WSOLA like sox's and match
 within a few percent. `sinc` supports linear phase only, so `-M`, `-I` and `-p`
 raise `NotImplementedError`.
 
-Effects 2.8 ran that this package does not yet (`bend`, `firfit`, `ladspa`,
-`mcompand`, `stat`, `stats`, `synth`) raise `NotImplementedError` naming the effect, and `effect_names()`
-lists only the supported ones. `noisered` and `noiseprof` were never available
-in torchaudio's `apply_effects_tensor`, so they raise too.
+`stat` and `stats` print the same report to stderr as sox did (`stat -freq` is
+not supported). `bend` matches 2.8 to about six decimal places for upward bends;
+in downward bends single samples can be off by up to about 1% of full scale,
+because its phase vocoder amplifies FFT rounding differences. `synth` makes the same
+tones and sweeps as sox; its noise types (`whitenoise`, `tpdfnoise`,
+`pinknoise`, `brownnoise`) have the same level and spectrum but different random
+numbers, and `pluck` and `-j` raise `NotImplementedError` (`pluck` also failed
+in 2.8). Effects 2.8 listed but could not run, `ladspa` (no plugins were
+bundled), `noisered` and `noiseprof`, raise `NotImplementedError` naming the
+effect, and `effect_names()` lists only the supported ones.
 
 ### torchaudio.io
 

@@ -16,6 +16,11 @@ gapped = torch.cat([z(0.3), tone(0.5), z(0.2), tone(0.3), z(0.4)]).unsqueeze(0)
 speech = mono.clone(); speech[:, :4000] *= 0.001
 ratio = torch.cat([mono + 0.5 * (mono.abs() > 0.3), 0.3 * mono, -0.2 * torch.roll(mono, 50, 1)])
 
+import os, tempfile
+KNOTS = os.path.join(tempfile.mkdtemp(), "knots.txt")
+with open(KNOTS, "w") as f:
+    f.write("# frequency gain-dB\n0 0\n1000 -6\n4000 -20\n8000 -40\n")
+
 def summary(x):
     x64 = x.to(torch.float64)
     return {"shape": list(x.shape), "dtype": str(x.dtype)[6:], "sum": float(x64.sum()),
@@ -68,6 +73,25 @@ CASES = {
     "divide": ("ratio", [["divide"]]),
     "oops": ("stereo", [["oops"]]),
     "oops_mono": ("mono", [["oops"]]),
+    "mcompand": ("mono", [["mcompand", "0.005,0.1 -47,-40,-34,-34,-17,-33,0,0", "1600",
+                           "0.000625,0.0125 -47,-40,-34,-34,-15,-33,0,0"]]),
+    "mcompand3": ("stereo", [["mcompand", "0.005,0.1 -47,-40,-34,-34,-17,-33,0,0", "300",
+                              "0.003,0.05 -47,-40,-34,-34,-17,-33,0,0", "3000",
+                              "0.000625,0.0125 -47,-40,-34,-34,-15,-33,0,0 -3"]]),
+    "mcompand_knee": ("mono", [["mcompand", "0.005,0.1 6:-60,-40,-30,-20 -3", "500",
+                                "0.003,0.05 -50,-50,-20,-10"]]),
+    "synth_sine": ("mono", [["synth", "sine", "440"]]),
+    "synth_len": ("mono", [["synth", "0.5", "square", "300", "10", "25", "30"]]),
+    "synth_sweep": ("stereo", [["synth", "1", "sine", "300-3000", "triangle", "200:800"]]),
+    "synth_sweep2": ("stereo", [["synth", "8000s", "sawtooth", "100+900", "exp", "500/50"]]),
+    "synth_mix": ("stereo", [["synth", "trapezium", "mix", "440", "sine", "amod", "5", "sine", "fmod", "300"]]),
+    "synth_pluck": ("mono", [["synth", "pluck", "220"]]),
+    "bend": ("mono", [["bend", "0.1,300,0.4"]]),
+    "bend2": ("stereo", [["bend", "-f", "50", "-o", "8", "0.1,-200,0.2", "0.1,500,0.3"]]),
+    "stat": ("stereo", [["stat"]]),
+    "stats": ("stereo", [["stats"]]),
+    "firfit": ("mono", [["firfit", KNOTS]]),
+    "ladspa": ("mono", [["ladspa", "cmt", "amp_mono", "1"]]),
     "highpass_q": ("mono", [["highpass", "500", "2q"]]),
     "band": ("mono", [["band", "1000", "200"]]),
     "tutorial_chain": ("mono", [["lowpass", "-1", "300"], ["speed", "0.8"], ["rate", "16000"], ["reverb", "-w"]]),

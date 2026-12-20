@@ -22,7 +22,8 @@ HERE = pathlib.Path(__file__).parent
 GOLD = json.loads((HERE / "golden" / "ta28_effects.json").read_text())["effects"]
 # torchaudio 2.8 never offered noisered (or noiseprof) in apply_effects_tensor;
 # its error was a RuntimeError, and this package raises NotImplementedError, a subclass.
-UNSUPPORTED = {"noisered"}
+# The same holds for synth's pluck and for ladspa, which had no plugins in 2.8.
+UNSUPPORTED = {"noisered", "synth_pluck", "ladspa"}
 # Cases where 2.8 itself raised, and this package raises the same error type.
 ERRORS = {"oops_mono": "RuntimeError"}
 
@@ -49,9 +50,14 @@ def test_effect_matches_sox(recorded, key):
   assert g["shape"] == w["shape"] and g["dtype"] == w["dtype"]
   # sox works in 32-bit integers and floats; this package in float64. The chain
   # also resamples, where sox's resampler differs from torchaudio's.
-  rel = 1e-3 if key == "tutorial_chain" else 1e-5
+  # bend's phase vocoder turns tiny FFT rounding differences into small ones in
+  # downward bends.
+  rel = 1e-3 if key == "tutorial_chain" else 1e-4 if key.startswith("bend") else 1e-5
   assert g["abssum"] == pytest.approx(w["abssum"], rel=rel)
   if key == "tutorial_chain":
+    return
+  if key.startswith("bend"):
+    assert g["max"] == pytest.approx(w["max"], abs=1e-3)
     return
   assert g["sum"] == pytest.approx(w["sum"], rel=1e-4, abs=1e-3)
   assert g["max"] == pytest.approx(w["max"], abs=1e-5)
@@ -70,11 +76,26 @@ def test_effect_errors_match_sox(recorded, key):
   assert recorded[key]["error"] == ERRORS[key]
 
 
+def test_stat_and_stats_print_what_sox_printed(tmp_path):
+  want = json.loads((HERE / "golden" / "ta28_stat_text.json").read_text())["text"]
+  out = tmp_path / "text.json"
+  argv = sys.argv
+  sys.argv = ["record_golden_stat_text.py", str(out)]
+  try:
+    runpy.run_path(str(HERE.parent / "scripts" / "record_golden_stat_text.py"), run_name="__main__")
+  finally:
+    sys.argv = argv
+  got = json.loads(out.read_text())["text"]
+  for key in want:
+    assert got[key] == want[key], key
+
+
 def test_effect_names_lists_new_effects():
   names = torchaudio.sox_effects.effect_names()
   for name in ("reverb", "silence", "vad", "echo", "echos", "compand", "chorus", "phaser",
                "flanger", "tremolo", "repeat", "delay", "swap", "band", "sinc", "loudness",
-               "earwax", "stretch", "biquad", "fir", "hilbert", "divide", "oops"):
+               "earwax", "stretch", "biquad", "fir", "hilbert", "divide", "oops", "firfit",
+               "stat", "stats", "synth", "mcompand", "bend"):
     assert name in names
 
 

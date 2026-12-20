@@ -9,10 +9,13 @@
   `divide` and `oops`, also matching 2.8.
 - `sinc`'s minimum and intermediate phase options (`-M`, `-I`, `-p`) raise
   `NotImplementedError`.
-- Every sox effect that torchaudio 2.8's `apply_effects_tensor` ran is now
-  supported, except `bend`, `firfit`, `ladspa`, `mcompand`, `stat`, `stats`
-  and `synth`. `noisered` was never one of them (2.8 raised `RuntimeError`
-  for it), so it still raises.
+- 6 more: `bend`, `firfit`, `mcompand`, `stat`, `stats` and `synth`. Every
+  effect that torchaudio 2.8's `apply_effects_tensor` could run now works.
+  `stat` and `stats` print sox's report to stderr; `synth`'s noise uses other
+  random numbers than sox, and `synth pluck` (which failed in 2.8 too) raises.
+- `ladspa` and `noisered` still raise `NotImplementedError`: 2.8 could not run
+  them either (it had no LADSPA plugins, and raised `RuntimeError` for
+  `noisered`).
 
 ## 0.3.0 (unreleased)
 
